@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Fast, accurate OCR for printed Persian text lines (ONNX, CPU)"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{ name = "iw4p" }]
 keywords = ["ocr", "persian", "farsi", "text-recognition", "onnx"]
 classifiers = [
