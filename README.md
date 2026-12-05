@@ -65,12 +65,38 @@ ocr = KetabOCR("path/to/v3.onnx")         # or a local file
 | `v3` | default; best on modern print and numbers |
 | `v4` | best on mixed fonts and old books; a zero drawn as a small circle can be read as ۵ |
 
+## Train on your own data
+
+Fine-tune a released model on your own line images (a laptop is enough for a few thousand lines):
+
+```bash
+git clone https://github.com/iw4p/ketab-ocr && cd ketab-ocr
+pip install -r train/requirements.txt
+python train/finetune.py --data my_lines --out my-model.onnx
+```
+
+`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v3`
+(`--base v4` or a `.safetensors` file from an earlier run also work), keeps the best epoch and writes
+`my-model.onnx` for the library plus `my-model.safetensors` to fine-tune further.
+
+```python
+ocr = KetabOCR("my-model.onnx")
+```
+
+You can share it on Hugging Face as `models/v1.onnx` in your own repo, and others load it with
+`KetabOCR.from_hub("v1", repo_id="you/your-repo")`.
+
 ## Benchmarks
 
 Character error rate on public test sets (lower is better). Details and the full table are on the
 [model page](https://huggingface.co/iw4p/ketab-ocr#benchmarks).
 
 ![Benchmarks](https://raw.githubusercontent.com/iw4p/ketab-ocr/main/assets/benchmarks.png)
+
+## Limits
+
+- Printed text only, one line at a time (no handwriting, no page layout yet).
+- A long run of the same digit (۰۰۰) can now and then lose one digit.
 
 ## Development
 

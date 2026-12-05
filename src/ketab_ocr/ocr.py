@@ -18,6 +18,7 @@ DEFAULT_VERSION = "v3"
 LINE_HEIGHT = 48        # used when a model does not say which line height it reads
 MAX_WIDTH = 1600        # longer lines are squeezed to this width
 BATCH_PIXELS = 64 * 1024
+PAD_RIGHT = 16          # blank columns after each line, as the model saw in training
 
 ImageLike = Union[str, Path, Image.Image, np.ndarray]
 
@@ -55,7 +56,7 @@ class KetabOCR:
         inputs = [preprocess(image, crop, self.line_height) for image in images]
         results = [""] * len(inputs)
         for batch in _batches(inputs):
-            width = _round_up(max(inputs[i].shape[1] for i in batch), 4)
+            width = _round_up(max(inputs[i].shape[1] for i in batch) + PAD_RIGHT, 4)
             x = np.zeros((len(batch), 1, self.line_height, width), np.float32)
             for row, i in enumerate(batch):
                 x[row, 0, :, : inputs[i].shape[1]] = inputs[i]
