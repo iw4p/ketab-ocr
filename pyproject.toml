@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ketab-ocr"
+dynamic = ["version"]
+description = "Fast, accurate OCR for printed Persian text lines (ONNX, CPU)"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+authors = [{ name = "iw4p" }]
+keywords = ["ocr", "persian", "farsi", "text-recognition", "onnx"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Natural Language :: Persian",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+]
+dependencies = [
+    "huggingface_hub",
+    "numpy",
+    "onnxruntime",
+    "opencv-python-headless",
+    "pillow",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+ketab-ocr = "ketab_ocr.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/iw4p/ketab-ocr"
+Models = "https://huggingface.co/iw4p/ketab-ocr"
+
+[tool.hatch.version]
+path = "src/ketab_ocr/__init__.py"
