@@ -15,7 +15,7 @@ from .bidi import logical_from_visual
 
 HUB_REPO = "iw4p/ketab-ocr"
 DEFAULT_VERSION = "v3"
-LINE_HEIGHT = 48        # the model reads lines scaled to this height
+LINE_HEIGHT = 48        # used when a model does not say which line height it reads
 MAX_WIDTH = 1600        # longer lines are squeezed to this width
 BATCH_PIXELS = 64 * 1024
 
@@ -37,6 +37,7 @@ class KetabOCR:
         meta = self.session.get_modelmeta().custom_metadata_map
         self.alphabet = json.loads(meta["alphabet"])
         self.version = meta.get("version", "unknown")
+        self.line_height = int(meta.get("line_height", LINE_HEIGHT))
 
     @classmethod
     def from_hub(cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, **kwargs) -> "KetabOCR":
@@ -51,11 +52,11 @@ class KetabOCR:
 
     def read_many(self, images: Iterable[ImageLike], crop: bool = True) -> list[str]:
         """Read many text lines; lines of similar width are batched together."""
-        inputs = [preprocess(image, crop) for image in images]
+        inputs = [preprocess(image, crop, self.line_height) for image in images]
         results = [""] * len(inputs)
         for batch in _batches(inputs):
             width = _round_up(max(inputs[i].shape[1] for i in batch), 4)
-            x = np.zeros((len(batch), 1, LINE_HEIGHT, width), np.float32)
+            x = np.zeros((len(batch), 1, self.line_height, width), np.float32)
             for row, i in enumerate(batch):
                 x[row, 0, :, : inputs[i].shape[1]] = inputs[i]
             widths = np.array([inputs[i].shape[1] for i in batch], np.int64)
@@ -75,14 +76,14 @@ class KetabOCR:
         return "".join(chars)
 
 
-def preprocess(image: ImageLike, crop: bool = True) -> np.ndarray:
-    """Grayscale, cut oversized margins, scale to LINE_HEIGHT; ink is 1, paper is 0."""
+def preprocess(image: ImageLike, crop: bool = True, line_height: int = LINE_HEIGHT) -> np.ndarray:
+    """Grayscale, cut oversized margins, scale to `line_height`; ink is 1, paper is 0."""
     gray = to_gray(image)
     if crop:
         gray = trim_margins(gray)
     h, w = gray.shape
-    new_width = max(8, min(MAX_WIDTH, round(w * LINE_HEIGHT / h)))
-    resized = cv2.resize(gray, (new_width, LINE_HEIGHT), interpolation=cv2.INTER_AREA)
+    new_width = max(8, min(MAX_WIDTH, round(w * line_height / h)))
+    resized = cv2.resize(gray, (new_width, line_height), interpolation=cv2.INTER_AREA)
     return 1.0 - resized.astype(np.float32) / 255.0
 
 

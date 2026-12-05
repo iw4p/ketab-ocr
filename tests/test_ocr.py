@@ -7,6 +7,7 @@ from ketab_ocr import KetabOCR
 from ketab_ocr.ocr import LINE_HEIGHT, preprocess, trim_margins
 
 DATA = Path(__file__).parent / "data"
+ASSETS = Path(__file__).parent.parent / "assets"
 
 
 def test_trim_cuts_only_oversized_margins():
@@ -43,3 +44,12 @@ def test_read(ocr):
 def test_read_many_keeps_order(ocr):
     texts = ocr.read_many([DATA / "line_numbers.png", DATA / "line.png"])
     assert texts == ["این کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد.", "کتاب خواندن بهترین راه برای یادگیری است."]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("example_1.png", "کتاب خواندن بهترین راه برای یادگیری است."),
+    ("example_2.png", "این کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد."),
+    ("example_3.png", "نسخهٔ جدید Python 3.13 را نصب کنید (رایگان است)."),
+])
+def test_readme_examples(ocr, name, text):
+    assert ocr.read(ASSETS / name) == text
