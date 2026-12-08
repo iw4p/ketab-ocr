@@ -1,80 +1,129 @@
-# Ketab OCR – Persian OCR
+# Ketab OCR – Persian OCR for printed books
 
 **Models and benchmarks:** [huggingface.co/iw4p/ketab-ocr](https://huggingface.co/iw4p/ketab-ocr) · **Package:** [pypi.org/project/ketab-ocr](https://pypi.org/project/ketab-ocr/)
 
-Fast, accurate OCR for printed Persian text lines. Small (5.6 M parameters), runs on CPU with ONNX Runtime,
-about 50 lines per second on a laptop.
+**The most accurate open-source Persian OCR model, measured against the printed page.** Ketab OCR turns a scanned
+Persian book (PDF or page images) into an EPUB and a searchable PDF. It can also read single text lines.
 
-**New in 1.1.0:** models `v5` and `v6`, trained on lines from real scanned books; `v6` is the new default.
-On scanned books never used in training, `v6` makes 1.7× fewer letter errors than `v3`.
+- **Small and local:** the reader has 5.6 M parameters and runs on a laptop CPU. All models are ONNX, so a plain
+  `pip install` brings no PyTorch or Paddle.
+- **Whole books:** it keeps the reading order, headings, footnotes, poetry couplets, tables, pictures with
+  captions, code blocks and the table of contents. Running headers, page numbers and scanner stamps are left out.
+- **As printed:** the text copies the page, including its spacing, joined words and vowel marks.
 
 ```bash
 pip install ketab-ocr
 ```
 
+## Books
+
+```bash
+ketab-ocr book.pdf -o out/            # out/book.epub, out/book.html, out/searchable.pdf
+ketab-ocr book.pdf --pages 1-20       # some pages only
+ketab-ocr page1.png page2.png --page  # page images
+```
+
+```python
+from ketab_ocr.book import convert
+
+result = convert("book.pdf", "out/", title="My book")
+print(result.epub, result.searchable_pdf)
+for page in result.pages:  # every line with its box, role and text
+    print(page.name, [(line.role, line.text) for line in page.lines][:3])
+```
+
+A born-digital PDF keeps its own text layer; the searchable PDF is written only when some pages are scans.
+
+## Lines
+
 ```python
 from ketab_ocr import KetabOCR
 
-ocr = KetabOCR.from_hub()                 # downloads the model once (v6, default)
-print(ocr.read("line.png"))               # a path, a PIL image or a numpy array
+ocr = KetabOCR.from_hub()  # downloads the reader once (v7, default)
+print(ocr.read("line.png"))  # a path, a PIL image or a numpy array
 print(ocr.read_many(["line1.png", "line2.png"]))
 ```
-
-Or from the command line:
 
 ```bash
 ketab-ocr line.png
 ```
 
-**Input:** an image of one text line, dark text on a light background. Oversized blank margins are cut off
-automatically (`crop=False` turns that off). Full pages must be split into lines first; page layout is not
-included yet.
+## Accuracy
 
-## Examples
+All scores are character error rates in %; lower is better. They are scored against the printed page, which is our
+source of truth (see [why](#why-the-printed-page)). Full tables and how each test was run are on the
+[model page](https://huggingface.co/iw4p/ketab-ocr#benchmarks).
 
-Each image below is read with the default model (`v6`):
+**OCR models**
 
-![Example 1](https://raw.githubusercontent.com/iw4p/ketab-ocr/main/assets/example_1.png)
+| | Arshasb | IDPL-PFOD | scanned books¹ | OpenITI, checked against the page² |
+|---|---|---|---|---|
+| **Ketab OCR** | **0.08** (v3) · 0.18 (v7) | **3.71** | **0.67** | **3.86** |
+| ParisaOCR | 0.48 | 5.47 | – | 5.27 |
+| Microscopy | 0.38 | 5.26 | 1.88 | 6.07 |
+| Surya 2 | – | – | – | 6.15 |
+| Tesseract (fas) | 1.36 | 16.22 | – | – |
 
-```text
-کتاب خواندن بهترین راه برای یادگیری است.
+**Large vision-language models** (billions of parameters, on a GPU)
+
+| | scanned books¹ | whole pages³ | OpenITI, checked against the page² |
+|---|---|---|---|
+| **Ketab OCR** (5.6 M, CPU) | **0.67** | **7.0** | **3.86** |
+| Qwen3-VL Persian OCR | 1.91 | – | 4.78 |
+| PaddleOCR-VL 1.6 | – | 20.7 | – |
+
+¹ 810 lines from scanned books never used in training, scored against the same book's EPUB.
+² 39 classical lines hand-checked against the image: 31 of the 39 official labels differ from the page.
+³ Page error on 39 scanned pages: reading plus reading order, against the book's EPUB text.
+
+The new default reader is `v7`; the scores above are `v7` unless a version is named. EasyOCR and PaddleOCR v5 were
+also tested on OpenITI; both are far behind (12–14% against the official labels, see the model page).
+
+## How it works
+
+```
+PDF / images ──► page image ──► text lines ──► reader ──► roles + order ──► book rules ──► EPUB / HTML / PDF
+                     │               │                          ▲
+                     │               └─► English lines ─────────┤
+                     └─► layout regions ─────────────────────────┘
 ```
 
-![Example 2](https://raw.githubusercontent.com/iw4p/ketab-ocr/main/assets/example_2.png)
+| step | model | licence |
+|---|---|---|
+| text lines | PaddleOCR PP-OCRv5 mobile detector (DBNet) | Apache-2.0 |
+| layout regions | RT-DETRv2: our fine-tune of Docling's Heron | Apache-2.0 |
+| reader | Ketab OCR reader: CNN + transformer, CTC, 5.6 M parameters | Apache-2.0 |
+| English lines | PaddleOCR PP-OCRv5 English recognizer (only tiny or blurry Latin text) | Apache-2.0 |
+| couplets | small transformer over a page's lines | Apache-2.0 |
 
-```text
-این کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد.
-```
+- **Reader.** It is trained on rendered lines (120 Persian fonts, scan damage) and on real scanned-book lines whose
+  text comes from the same book's EPUB. Two readers must agree with the label before a line is kept, and no training
+  text overlaps the test sets.
+- **Roles and order.** Each line gets a role: body, heading, footnote, poetry, caption, table, code, running header
+  or page number. Rules on geometry and text decide the role, with the layout regions as hints. Reading order is
+  by column, right to left, with footnotes last and numbered notes in number order. On 120 hand-labelled pages
+  (80 held out) the roles are 91.7% right, the reading order 93.1% and the couplet pairs 98.4% (F1).
+- **Book rules.** These look across the whole book: running headers that repeat with small misreadings, chapter
+  numbers, credits and stamps, and a table of contents built from the headings.
+- **Outputs.** EPUB 3 with a navigation table of contents. One HTML file. A searchable PDF that keeps the original
+  page images under an invisible text layer.
 
-![Example 3](https://raw.githubusercontent.com/iw4p/ketab-ocr/main/assets/example_3.png)
+## Why the printed page
 
-```text
-نسخهٔ جدید Python 3.13 را نصب کنید (رایگان است).
-```
+The output copies what the book prints. Some test sets use an edited text instead. In a check of 39 random OpenITI
+lines, 31 labels differ from the page: dropped vowel marks, and words split that the page prints joined. Scored
+against those labels, a model that copies the page loses points for being right, so we also score against the page
+itself.
 
-Mixed Persian and English text, numbers and brackets come out in reading order.
+## Limits
 
-## Models
-
-Models live on Hugging Face: [iw4p/ketab-ocr](https://huggingface.co/iw4p/ketab-ocr). Every version stays
-available, so you can pin one. A new version can be used as soon as it is on Hugging Face, without
-updating the library:
-
-```python
-ocr = KetabOCR.from_hub("v3")             # pin an older version
-ocr = KetabOCR("path/to/v6.onnx")         # or a local file
-```
-
-| version | note |
-|---|---|
-| `v6` | default; best on scanned books and on IDPL-PFOD |
-| `v5` | first version trained on real scanned book pages; close to `v6` |
-| `v3` | best on clean modern print (Arshasb); default in 1.0 |
-| `v4` | older; a zero drawn as a small circle can be read as ۵ |
+- Printed text only: no handwriting.
+- Formulas come out as pictures. Tables are read into rows and cells; merged cells can split wrongly.
+- Text in pictures is not read.
+- Some fonts print the zero as a ring nearly as big as the other digits; `v7` sometimes reads that ring as ۵
+  (`v3` rarely does). A fix is in training.
 
 ## Train on your own data
-
-Fine-tune a released model on your own line images (a laptop is enough for a few thousand lines):
 
 ```bash
 git clone https://github.com/iw4p/ketab-ocr && cd ketab-ocr
@@ -82,47 +131,15 @@ pip install -r train/requirements.txt
 python train/finetune.py --data my_lines --out my-model.onnx
 ```
 
-`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v6`
-(`--base v3` or a `.safetensors` file from an earlier run also work), keeps the best epoch and writes
-`my-model.onnx` for the library plus `my-model.safetensors` to fine-tune further.
-
-```python
-ocr = KetabOCR("my-model.onnx")
-```
-
-You can share it on Hugging Face as `models/v1.onnx` in your own repo, and others load it with
-`KetabOCR.from_hub("v1", repo_id="you/your-repo")`.
-
-## Benchmarks
-
-**Our source of truth is the printed page.** The output copies what the book prints: its spacing, joined words
-and vowel marks. Test-set labels do not always do that: in a check of 39 random OpenITI lines, 31 labels differ from
-the page (dropped marks, words split that the page prints joined). Details, tables and how each test was run are
-on the [model page](https://huggingface.co/iw4p/ketab-ocr#benchmarks).
-
-Scanned books, scored against the same book's EPUB text:
-
-![Scanned books](https://raw.githubusercontent.com/iw4p/ketab-ocr/main/assets/scanned_books.png)
-
-Public test sets (official labels):
-
-![Benchmarks](https://raw.githubusercontent.com/iw4p/ketab-ocr/main/assets/benchmarks.png)
-
-OpenITI lines scored against their label and against the printed page:
-
-![Label vs page](https://raw.githubusercontent.com/iw4p/ketab-ocr/main/assets/openiti_page_check.png)
-
-## Limits
-
-- Printed text only, one line at a time (no handwriting, no page layout yet); two-page scans must be cut into lines first.
-- Small raised footnote numbers are often missed; Latin words inside a Persian line are weaker than Persian.
-- A long run of the same digit (۰۰۰) can now and then lose one digit.
+`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v7`, keeps the
+best epoch and writes `my-model.onnx` for the library.
 
 ## Development
 
 ```bash
-pip install -e ".[test]"
+pip install -e ".[dev]"
 pytest
+ruff check . && ruff format --check .
 ```
 
 ## License

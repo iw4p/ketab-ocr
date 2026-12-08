@@ -9,6 +9,7 @@ Images are single printed text lines, like the ones the library reads.
     from ketab_ocr import KetabOCR
     ocr = KetabOCR("my-model.onnx")
 """
+
 import argparse
 import json
 import random
@@ -27,14 +28,19 @@ from safetensors.torch import load_file, save_file
 from ketab_ocr.bidi import logical_from_visual, visual_label
 from ketab_ocr.ocr import HUB_REPO, MAX_WIDTH, PAD_RIGHT, preprocess
 
-
 # ---- model (same layout as the released weights)
+
 
 class Res(nn.Module):
     def __init__(self, c):
         super().__init__()
-        self.a = nn.Sequential(nn.Conv2d(c, c, 3, 1, 1, bias=False), nn.BatchNorm2d(c), nn.GELU(),
-                               nn.Conv2d(c, c, 3, 1, 1, bias=False), nn.BatchNorm2d(c))
+        self.a = nn.Sequential(
+            nn.Conv2d(c, c, 3, 1, 1, bias=False),
+            nn.BatchNorm2d(c),
+            nn.GELU(),
+            nn.Conv2d(c, c, 3, 1, 1, bias=False),
+            nn.BatchNorm2d(c),
+        )
         self.act = nn.GELU()
 
     def forward(self, x):
@@ -48,17 +54,26 @@ class Reader(nn.Module):
         super().__init__()
         self.config = dict(n_classes=n_classes, d=d, layers=layers, heads=heads, dropout=dropout)
         self.stem = nn.Sequential(
-            nn.Conv2d(1, 32, 3, 2, 1, bias=False), nn.BatchNorm2d(32), nn.GELU(),
-            nn.Conv2d(32, 64, 3, 1, 1, bias=False), nn.BatchNorm2d(64), nn.GELU(),
-            nn.Conv2d(64, 96, 3, 2, 1, bias=False), nn.BatchNorm2d(96), nn.GELU(),
+            nn.Conv2d(1, 32, 3, 2, 1, bias=False),
+            nn.BatchNorm2d(32),
+            nn.GELU(),
+            nn.Conv2d(32, 64, 3, 1, 1, bias=False),
+            nn.BatchNorm2d(64),
+            nn.GELU(),
+            nn.Conv2d(64, 96, 3, 2, 1, bias=False),
+            nn.BatchNorm2d(96),
+            nn.GELU(),
             Res(96),
-            nn.Conv2d(96, 128, 3, (2, 1), 1, bias=False), nn.BatchNorm2d(128), nn.GELU(),
+            nn.Conv2d(96, 128, 3, (2, 1), 1, bias=False),
+            nn.BatchNorm2d(128),
+            nn.GELU(),
             Res(128),
         )
         self.proj = nn.Linear(128 * 6, d)
         self.pos = nn.Conv1d(d, d, 9, padding=4, groups=d)
-        layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=dropout, activation="gelu",
-                                           batch_first=True, norm_first=True)
+        layer = nn.TransformerEncoderLayer(
+            d, heads, 4 * d, dropout=dropout, activation="gelu", batch_first=True, norm_first=True
+        )
         self.enc = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d)
         self.head = nn.Linear(d, n_classes)
@@ -76,7 +91,7 @@ class Reader(nn.Module):
 
 
 def load_base(base, repo_id):
-    """A released version ("v6") from the Hub, or a local .safetensors file from an earlier fine-tune."""
+    """A released version ("v7") from the Hub, or a local .safetensors file from an earlier fine-tune."""
     path = base if base.endswith(".safetensors") else hf_hub_download(repo_id, f"pytorch/{base}.safetensors")
     with safe_open(path, "pt") as f:
         meta = f.metadata()
@@ -87,6 +102,7 @@ def load_base(base, repo_id):
 
 
 # ---- data
+
 
 def load_lines(folder, alphabet, line_height):
     """labels.tsv -> [(image array, target indices, text)]; lines with unknown characters are skipped."""
@@ -153,6 +169,7 @@ def collate(lines, ids, line_height):
 
 # ---- training
 
+
 def decode(logprobs, lengths, alphabet):
     texts = []
     for best, n in zip(logprobs.argmax(-1).cpu().numpy(), lengths.tolist()):
@@ -193,14 +210,23 @@ def save(model, alphabet, line_height, path, name):
     meta = {"alphabet": json.dumps(alphabet, ensure_ascii=False), "version": name, "line_height": str(line_height)}
     model = model.cpu().eval()
     weights = {k: v.contiguous() for k, v in model.state_dict().items()}
-    save_file(weights, str(Path(path).with_suffix(".safetensors")), metadata={**meta, "config": json.dumps(model.config)})
+    save_file(
+        weights, str(Path(path).with_suffix(".safetensors")), metadata={**meta, "config": json.dumps(model.config)}
+    )
 
     x, widths = torch.zeros(2, 1, line_height, 512), torch.tensor([512, 300])
     batch = torch.export.Dim("batch", min=1, max=1024)
     width4 = torch.export.Dim("width4", min=2, max=MAX_WIDTH // 4)
-    program = torch.onnx.export(model, (x, widths), input_names=["image", "widths"], output_names=["logprobs", "lengths"],
-                                dynamic_shapes={"x": {0: batch, 3: 4 * width4}, "widths": {0: batch}},
-                                opset_version=18, dynamo=True, external_data=False)
+    program = torch.onnx.export(
+        model,
+        (x, widths),
+        input_names=["image", "widths"],
+        output_names=["logprobs", "lengths"],
+        dynamic_shapes={"x": {0: batch, 3: 4 * width4}, "widths": {0: batch}},
+        opset_version=18,
+        dynamo=True,
+        external_data=False,
+    )
     program.save(path)
     proto = onnx.load(path)
     for key, value in meta.items():
@@ -213,7 +239,7 @@ def main():
     parser = argparse.ArgumentParser(description="Fine-tune Ketab OCR on your own text lines.")
     parser.add_argument("--data", required=True, help="folder with labels.tsv and the line images")
     parser.add_argument("--out", required=True, help="where to write the fine-tuned .onnx model")
-    parser.add_argument("--base", default="v6", help="version to start from (default: v6) or a .safetensors file")
+    parser.add_argument("--base", default="v7", help="version to start from (default: v7) or a .safetensors file")
     parser.add_argument("--repo", default=HUB_REPO)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--lr", type=float, default=3e-4)
@@ -245,8 +271,14 @@ def main():
             x, widths, targets, target_lengths = collate(train, ids, line_height)
             logprobs, lengths = model(x.to(device), widths.to(device))
             # CTC runs on the CPU: not every GPU backend supports it
-            loss = F.ctc_loss(logprobs.transpose(0, 1).float().cpu(), targets, lengths.cpu(), target_lengths,
-                              blank=0, zero_infinity=True)
+            loss = F.ctc_loss(
+                logprobs.transpose(0, 1).float().cpu(),
+                targets,
+                lengths.cpu(),
+                target_lengths,
+                blank=0,
+                zero_infinity=True,
+            )
             optimizer.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

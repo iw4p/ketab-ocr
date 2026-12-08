@@ -1,26 +1,36 @@
 """Line recognizer: image of one printed text line in, Persian text out."""
+
 from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Union
+from typing import TypeAlias
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 from PIL import Image
 
+from ._onnx import session
 from .bidi import logical_from_visual
 
 HUB_REPO = "iw4p/ketab-ocr"
-DEFAULT_VERSION = "v6"
-LINE_HEIGHT = 48        # used when a model does not say which line height it reads
-MAX_WIDTH = 1600        # longer lines are squeezed to this width
+DEFAULT_VERSION = "v7"
+LINE_HEIGHT = 48  # used when a model does not say which line height it reads
+MAX_WIDTH = 1600  # longer lines are squeezed to this width
 BATCH_PIXELS = 64 * 1024
-PAD_RIGHT = 16          # blank columns after each line, as the model saw in training
+PAD_RIGHT = 16  # blank columns after each line, as the model saw in training
 
-ImageLike = Union[str, Path, Image.Image, np.ndarray]
+ImageLike: TypeAlias = str | Path | Image.Image | np.ndarray
+
+
+@dataclass(frozen=True)
+class Recognition:
+    text: str  # logical (reading) order
+    visual: str  # left-to-right as printed
+    confidence: float  # mean over the letters of the model's probability for each letter (0 when nothing was read)
 
 
 class KetabOCR:
@@ -31,18 +41,15 @@ class KetabOCR:
     """
 
     def __init__(self, model_path: str | Path, threads: int | None = None):
-        options = ort.SessionOptions()
-        if threads:
-            options.intra_op_num_threads = threads
-        self.session = ort.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
+        self.session = session(model_path, threads)
         meta = self.session.get_modelmeta().custom_metadata_map
         self.alphabet = json.loads(meta["alphabet"])
         self.version = meta.get("version", "unknown")
         self.line_height = int(meta.get("line_height", LINE_HEIGHT))
 
     @classmethod
-    def from_hub(cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, **kwargs) -> "KetabOCR":
-        """Load a model version (e.g. "v6", "v3") from the Hugging Face Hub."""
+    def from_hub(cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, **kwargs) -> KetabOCR:
+        """Load a model version (e.g. "v7", "v3") from the Hugging Face Hub."""
         from huggingface_hub import hf_hub_download
 
         return cls(hf_hub_download(repo_id, f"models/{version}.onnx"), **kwargs)
@@ -53,8 +60,12 @@ class KetabOCR:
 
     def read_many(self, images: Iterable[ImageLike], crop: bool = True) -> list[str]:
         """Read many text lines; lines of similar width are batched together."""
+        return [r.text for r in self.recognize(images, crop=crop)]
+
+    def recognize(self, images: Iterable[ImageLike], crop: bool = True) -> list[Recognition]:
+        """Like `read_many`, with the left-to-right string and a confidence for each line."""
         inputs = [preprocess(image, crop, self.line_height) for image in images]
-        results = [""] * len(inputs)
+        results: list[Recognition] = [Recognition("", "", 0.0)] * len(inputs)
         for batch in _batches(inputs):
             width = _round_up(max(inputs[i].shape[1] for i in batch) + PAD_RIGHT, 4)
             x = np.zeros((len(batch), 1, self.line_height, width), np.float32)
@@ -63,18 +74,27 @@ class KetabOCR:
             widths = np.array([inputs[i].shape[1] for i in batch], np.int64)
             logprobs, lengths = self.session.run(None, {"image": x, "widths": widths})
             for row, i in enumerate(batch):
-                visual = self._decode(logprobs[row, : lengths[row]])
-                results[i] = logical_from_visual(visual).strip()
+                visual, confidences = self._decode(logprobs[row, : lengths[row]])
+                visual = visual.strip()
+                confidence = float(np.mean(confidences)) if confidences else 0.0
+                results[i] = Recognition(logical_from_visual(visual).strip(), visual, confidence)
         return results
 
-    def _decode(self, logprobs: np.ndarray) -> str:
-        """Greedy CTC decoding (class 0 is the blank). The result is in left-to-right visual order."""
-        chars, previous = [], 0
-        for k in logprobs.argmax(-1):
-            if k != previous and k != 0:
+    def _decode(self, logprobs: np.ndarray) -> tuple[str, list[float]]:
+        """Greedy CTC decoding (class 0 is the blank) -> left-to-right string and each letter's peak probability."""
+        best = logprobs.argmax(-1)
+        probs = np.exp(logprobs.max(-1))
+        chars: list[str] = []
+        confidences: list[float] = []
+        previous = 0
+        for k, p in zip(best, probs):
+            if k != 0 and k != previous:
                 chars.append(self.alphabet[k - 1])
+                confidences.append(float(p))
+            elif k != 0:
+                confidences[-1] = max(confidences[-1], float(p))
             previous = k
-        return "".join(chars)
+        return "".join(chars), confidences
 
 
 def preprocess(image: ImageLike, crop: bool = True, line_height: int = LINE_HEIGHT) -> np.ndarray:

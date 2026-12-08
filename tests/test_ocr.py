@@ -26,7 +26,7 @@ def test_blank_image_is_left_alone():
 def test_preprocess_shape_and_range():
     x = preprocess(DATA / "line.png")
     assert x.shape[0] == LINE_HEIGHT and x.dtype == np.float32
-    assert 0.0 <= x.min() and x.max() <= 1.0
+    assert x.min() >= 0.0 and x.max() <= 1.0
 
 
 @pytest.fixture(scope="module")
@@ -46,10 +46,13 @@ def test_read_many_keeps_order(ocr):
     assert texts == ["این کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد.", "کتاب خواندن بهترین راه برای یادگیری است."]
 
 
-@pytest.mark.parametrize("name, text", [
-    ("example_1.png", "کتاب خواندن بهترین راه برای یادگیری است."),
-    ("example_2.png", "این کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد."),
-    ("example_3.png", "نسخهٔ جدید Python 3.13 را نصب کنید (رایگان است)."),
-])
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("example_1.png", "کتاب خواندن بهترین راه برای یادگیری است."),
+        ("example_2.png", "این کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد."),
+        ("example_3.png", "نسخهٔ جدید Python 3.13 را نصب کنید (رایگان است)."),
+    ],
+)
 def test_readme_examples(ocr, name, text):
     assert ocr.read(ASSETS / name) == text

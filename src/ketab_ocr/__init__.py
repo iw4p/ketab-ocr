@@ -1,5 +1,6 @@
-"""Ketab OCR: Persian OCR for printed text lines."""
+"""Ketab OCR: Persian OCR for printed books and text lines."""
+
 from .ocr import KetabOCR
 
 __all__ = ["KetabOCR"]
-__version__ = "1.1.0"
+__version__ = "1.2.0"

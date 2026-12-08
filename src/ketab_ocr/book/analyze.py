@@ -1,0 +1,313 @@
+"""Page image in, structured page out.
+
+1. lines      the line finder boxes every text line
+2. regions    the layout detector finds pictures, tables, formulas, ornaments and text regions
+3. text       Ketab OCR reads every line; lines it reads as English go to the English reader too
+4. layout     rules + the detector's regions give roles, reading order and paragraph starts; the footnote separator
+              rule and the watermark test adjust roles; the couplet model pairs the halves of verse lines
+5. assets     picture/table crops, table cells, captions linked to their picture
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+import numpy as np
+from PIL import Image
+
+from ..ocr import KetabOCR
+from . import rules
+from .couplets import CoupletModel
+from .english import EnglishReader, looks_english
+from .footnotes import apply_separator_rule
+from .geometry import Box, area, contains_center, iou, line_height
+from .layout_detector import LayoutDetector, Region
+from .page import Asset, Line, Page, Source
+from .roles import Role
+from .tables import table_cells
+from .text_lines import TextLineDetector
+
+ASSET_LABELS = {"picture", "table", "formula", "ornament"}
+ASSET_MIN_SCORE = 0.5
+FIGURE_LABELS = {"picture"}  # regions text runs beside
+CODE_LINE = re.compile(r"^[\x20-\x7e“”’‘]*[=()\[\]{}:;#\"'][\x20-\x7e“”’‘]*$")  # ASCII with a code symbol
+STATEMENT = re.compile(  # unmistakable program statements: assignment, import, definition, return, C-style end
+    r"^[\x20-\x7e“”’‘]*(\w\s*[-+*/%]?=\s*\S|^\s*(import|from|def|class|return|#include|public|private)\b|;\s*$)"
+    r"[\x20-\x7e“”’‘]*$"
+)
+NEVER_VERSE = {Role.CODE, Role.TABLE, Role.FIGURE_TEXT, Role.PAGE_NUMBER}
+# layout detector label -> role hint for the rules
+REGION_ROLE = {
+    "text": Role.BODY,
+    "list_item": Role.BODY,
+    "formula": Role.BODY,
+    "code": Role.CODE,
+    "section_header": Role.HEADING,
+    "title": Role.HEADING,
+    "page_header": Role.HEADER,
+    "page_footer": Role.PAGE_NUMBER,
+    "footnote": Role.FOOTNOTE,
+    "caption": Role.CAPTION,
+    "table": Role.TABLE,
+    "picture": Role.FIGURE_TEXT,
+}
+WATERMARK_INK = (205, 235)  # faint grey print: on the hand-checked pages no real line falls in this band
+
+
+@dataclass
+class Models:
+    reader: KetabOCR
+    lines: TextLineDetector
+    layout: LayoutDetector
+    couplets: CoupletModel
+    english: EnglishReader | None = None
+
+
+@dataclass
+class AnalyzedPage:
+    page: Page
+    crops: dict[str, Image.Image]  # asset file name -> image
+
+
+@dataclass
+class Detections:
+    """What the models see on a page, before any layout decision."""
+
+    boxes: list[Box]
+    texts: list[str]  # logical order
+    visuals: list[str]  # visual order, as the reader saw the line
+    english: set[int]  # lines read by the English reader
+    regions: list[Region]
+
+
+def analyze_page(models: Models, name: str, image: Image.Image, source: Source | None = None) -> AnalyzedPage:
+    gray = image.convert("L")
+    return build_page(name, gray, detect(models, gray), models.couplets, source)
+
+
+def detect(models: Models, gray: Image.Image) -> Detections:
+    pixels = np.asarray(gray)
+    boxes = models.lines.detect(pixels)
+    regions = models.layout.detect(gray.convert("RGB"))
+    texts, visuals, english = _read(models, pixels, boxes)
+    return Detections(boxes, texts, visuals, english, regions)
+
+
+def build_page(
+    name: str, gray: Image.Image, det: Detections, couplets: CoupletModel, source: Source | None = None
+) -> AnalyzedPage:
+    """Layout, assets and captions from the detections."""
+    width, height = gray.size
+    layout = structure(det.boxes, det.texts, det.regions, np.asarray(gray), couplets)
+    lines = [
+        Line(
+            box=tuple(round(v) for v in b),  # type: ignore[arg-type]
+            text=t,
+            visual=v,
+            role=r,
+            start=i in layout.starts,
+            reader="english" if i in det.english else "ketab",
+        )
+        for i, (b, t, v, r) in enumerate(zip(det.boxes, det.texts, det.visuals, layout.roles))
+    ]
+    assets, crops = _assets(name, gray, det.regions, det.boxes, det.texts)
+    _link_captions(assets, lines, height)
+    page = Page(
+        name=name,
+        width=width,
+        height=height,
+        lines=lines,
+        order=layout.order,
+        pairs=layout.pairs,
+        entries=layout.entries,
+        assets=assets,
+        source=source,
+    )
+    return AnalyzedPage(page, crops)
+
+
+@dataclass
+class PageStructure:
+    roles: list[Role]
+    order: list[int]  # reading order of all lines (line indices)
+    starts: set[int]  # lines that start a paragraph
+    pairs: list[tuple[int, int]]  # couplet halves (right, left)
+    entries: list[tuple[int, int]]  # contents rows (title, page number)
+
+
+def structure(
+    boxes: list[Box], texts: list[str], regions: list[Region], gray: np.ndarray, couplets: CoupletModel
+) -> PageStructure:
+    """Roles, reading order, paragraph starts and couplets from the lines, their text and the detector's regions."""
+    height, width = gray.shape
+    hints = {i: _hint(b, regions) for i, b in enumerate(boxes)}
+    figures = [r.box for r in regions if r.label in FIGURE_LABELS and r.score >= ASSET_MIN_SCORE]
+    base = rules.layout(boxes, texts, width, height, hints, figures)
+    roles = [base.roles.get(i, Role.BODY) for i in range(len(boxes))]
+    if boxes:
+        assets = [r.box for r in regions if r.label in ("table", "picture") and r.score >= ASSET_MIN_SCORE]
+        for ids in rules.split_spread(boxes, width, height) or [list(range(len(boxes)))]:  # each page on its own
+            found = apply_separator_rule(
+                {k: roles[i] for k, i in enumerate(ids)}, [boxes[i] for i in ids], gray, assets
+            )
+            for k, i in enumerate(ids):
+                roles[i] = found[k]
+        roles = _drop_watermarks(roles, boxes, gray)
+        _extend_code(roles, boxes, texts)
+    pairs = _couplets(couplets.pairs(boxes, texts, width, height, regions, base), roles, base, texts)
+    for a, b in pairs:
+        roles[a] = roles[b] = Role.POETRY
+    return PageStructure(roles=roles, order=base.order, starts=set(base.starts), pairs=pairs, entries=base.entries)
+
+
+def _extend_code(roles: list[Role], boxes: list[Box], texts: list[str]) -> None:
+    """Code the detector missed: two or more stacked statements ('x = 1', 'import os', 'return y;') are a code block,
+    and a line that reads like a program line (Latin letters and code symbols only) right above or below a code line
+    is code too, since the detector's code box often stops a line short."""
+    h = line_height(boxes)
+
+    def stacked(i: int, j: int) -> bool:
+        b, c = boxes[i], boxes[j]
+        return min(b[2], c[2]) - max(b[0], c[0]) > 0 and max(b[1] - c[3], c[1] - b[3]) < 0.8 * h
+
+    statements = [
+        i
+        for i, r in enumerate(roles)
+        if r in (Role.BODY, Role.FOOTNOTE, Role.CAPTION) and STATEMENT.match(texts[i] or "")
+    ]
+    for i in statements:
+        if any(stacked(i, j) for j in statements if j != i):
+            roles[i] = Role.CODE
+    grew = True
+    while grew:
+        grew = False
+        code = [i for i, r in enumerate(roles) if r == Role.CODE]
+        for i, r in enumerate(roles):
+            if r in (Role.CODE, Role.HEADING, Role.PAGE_NUMBER, Role.HEADER) or not CODE_LINE.match(texts[i] or ""):
+                continue
+            if any(stacked(i, j) for j in code):
+                roles[i] = Role.CODE
+                grew = True
+
+
+def _couplets(
+    found: list[tuple[int, int]], roles: list[Role], base: rules.Layout, texts: list[str]
+) -> list[tuple[int, int]]:
+    """The model's couplets, minus lines that can't be verse (code, table cells, contents rows), and none at all when
+    the paired rows don't rhyme (two prose columns, a word list, 'name: value' credits)."""
+    in_entry = {i for e in base.entries for i in e}
+    pairs = [p for p in found if not any(roles[i] in NEVER_VERSE or i in in_entry for i in p)]
+    return [] if rules.is_verse(pairs, texts) is False else pairs
+
+
+def line_crop(gray: np.ndarray, b: Box) -> np.ndarray:
+    """The line with a margin: 0.3 line heights left and right, 0.1 above and below."""
+    height, width = gray.shape
+    h = max(4.0, b[3] - b[1])
+    x0, x1 = int(max(0, b[0] - 0.3 * h)), int(min(width, b[2] + 0.3 * h))
+    y0, y1 = int(max(0, b[1] - 0.1 * h)), int(min(height, b[3] + 0.1 * h))
+    return gray[y0:y1, x0:x1]
+
+
+def _read(models: Models, gray: np.ndarray, boxes: list[Box]) -> tuple[list[str], list[str], set[int]]:
+    crops = [line_crop(gray, b) for b in boxes]
+    reads = models.reader.recognize(crops) if crops else []
+    texts = [r.text for r in reads]
+    visuals = [r.visual for r in reads]
+    english: set[int] = set()
+    if models.english is not None:
+        for i, r in enumerate(reads):
+            if looks_english(r.visual):
+                text, confidence = models.english.read(crops[i])
+                if text and confidence > r.confidence:
+                    texts[i] = visuals[i] = text
+                    english.add(i)
+    return texts, visuals, english
+
+
+def _hint(box: Box, regions: list[Region]) -> Role:
+    hits = [r for r in regions if contains_center(r.box, box)]
+    if not hits:
+        return Role.BODY
+    return REGION_ROLE.get(min(hits, key=lambda r: area(r.box)).label, Role.OTHER)
+
+
+def _drop_watermarks(roles: list[Role], boxes: list[Box], gray: np.ndarray) -> list[Role]:
+    """Faint repeated watermark text (light grey) on a page that also has dark text is not part of the book."""
+    ink = [
+        float(np.percentile(gray[int(b[1]) : int(b[3]), int(b[0]) : int(b[2])], 3))
+        if b[3] > b[1] and b[2] > b[0]
+        else 255.0
+        for b in boxes
+    ]
+    if min(ink) >= 150:
+        return roles
+    lo, hi = WATERMARK_INK
+    return [Role.OTHER if lo < v < hi else r for r, v in zip(roles, ink)]
+
+
+def _assets(name: str, gray: Image.Image, regions: list[Region], boxes: list[Box], texts: list[str]):
+    """Crops of pictures, tables, formulas and ornaments. A region found twice (as a table and as a picture) is kept
+    once, under its more confident label."""
+    width, height = gray.size
+    kept: list[Region] = []
+    for r in sorted(
+        (r for r in regions if r.label in ASSET_LABELS and r.score >= ASSET_MIN_SCORE), key=lambda r: -r.score
+    ):
+        if not any(iou(k.box, r.box) > 0.6 for k in kept):
+            kept.append(r)
+    assets: list[Asset] = []
+    crops: dict[str, Image.Image] = {}
+    for r in sorted(kept, key=lambda r: r.box[1]):
+        x0, y0, x1, y1 = (int(v) for v in r.box)
+        file = f"{name}_{len(assets):02d}_{r.label}.png"
+        crops[file] = gray.crop((max(0, x0 - 4), max(0, y0 - 4), min(width, x1 + 4), min(height, y1 + 4)))
+        asset = Asset(label=r.label, box=(x0, y0, x1, y1), file=file, score=round(r.score, 3))
+        if r.label == "table":
+            inside = [i for i, b in enumerate(boxes) if contains_center(asset.box, b)]
+            asset.cells = table_cells([boxes[i] for i in inside], [texts[i] for i in inside])
+        assets.append(asset)
+    return assets, crops
+
+
+def _link_captions(assets: list[Asset], lines: list[Line], height: int) -> None:
+    """Each caption line goes to an asset just above or below it that overlaps it horizontally.
+
+    A book puts the captions of one kind of asset on one side: under every picture, or over every table, or over
+    every photo of a product grid. With two or more assets of a kind on the page, the side that gives more captions
+    an asset wins (the nearest asset could be the next row's photo); otherwise the nearest asset does.
+    """
+    captions = [i for i, line in enumerate(lines) if line.role == Role.CAPTION]
+    for label in sorted({a.label for a in assets} - {"ornament"}):
+        targets = [k for k, a in enumerate(assets) if a.label == label]
+        links = _caption_links(captions, targets, assets, lines, height, "near")
+        if len(targets) >= 2:
+            below = _caption_links(captions, targets, assets, lines, height, "below")
+            above = _caption_links(captions, targets, assets, lines, height, "above")
+            if len(below) != len(above):
+                links = max(below, above, key=len)
+        for i, k in links.items():
+            assets[k].caption_lines.append(i)
+        captions = [i for i in captions if i not in links]
+    for a in assets:
+        a.caption_lines.sort(key=lambda i: lines[i].box[1])
+
+
+def _caption_links(captions, targets, assets, lines, height, side: str) -> dict[int, int]:
+    """caption line -> asset, looking only below the assets, only above them, or on the nearer side."""
+    out: dict[int, int] = {}
+    slack = 0.01 * height  # a caption box may touch the asset's edge
+    for i in captions:
+        b = lines[i].box
+        best = None
+        for k in targets:
+            a = assets[k].box
+            under, over = b[1] - a[3], a[1] - b[3]
+            gap = {"below": under, "above": over, "near": min(abs(under), abs(over))}[side]
+            overlap = min(b[2], a[2]) - max(b[0], a[0])
+            if overlap > 0 and -slack < gap < 0.12 * height and (best is None or gap < best[0]):
+                best = (gap, k)
+        if best:
+            out[i] = best[1]
+    return out

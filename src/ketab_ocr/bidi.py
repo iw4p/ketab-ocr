@@ -4,12 +4,25 @@ The model reads a line left to right, so its output is in visual order. `logical
 turns that back into the order the text is read and stored in (Unicode bidi, UAX #9).
 `visual_label` does the opposite and is used to check candidates.
 """
+
 from __future__ import annotations
 
 import unicodedata
 
-MIRROR = {"(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<",
-          "«": "»", "»": "«", "‹": "›", "›": "‹"}
+MIRROR = {
+    "(": ")",
+    ")": "(",
+    "[": "]",
+    "]": "[",
+    "{": "}",
+    "}": "{",
+    "<": ">",
+    ">": "<",
+    "«": "»",
+    "»": "«",
+    "‹": "›",
+    "›": "‹",
+}
 BRACKETS = {"(": ")", "[": "]", "{": "}"}
 
 
@@ -111,7 +124,7 @@ def visual_order(levels: list[int]) -> list[int]:
     if not odd:
         return order
     for level in range(max(levels), min(odd) - 1, -1):
-        for start, end in _runs(order, lambda i: levels[i] >= level):
+        for start, end in _runs(order, lambda i, level=level: levels[i] >= level):
             order[start:end] = order[start:end][::-1]
     return order
 
@@ -181,6 +194,7 @@ def _reverse_runs(visual: str) -> str:
 def _islands(visual: str, digits_join: bool = True) -> str:
     """Candidate: reverse the line but keep each left-to-right stretch (Latin words, numbers and
     the punctuation between them) together and in its own order."""
+
     def kind(c: str) -> str:
         b = unicodedata.bidirectional(c)
         if b == "L" or (digits_join and b in ("EN", "AN")):
