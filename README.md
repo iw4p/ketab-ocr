@@ -58,7 +58,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | Arshasb | IDPL-PFOD | scanned books¹ | OpenITI, checked against the page² |
 |---|---|---|---|---|
-| **Ketab OCR** | **0.08** (v3) · 0.18 (v7) | **3.71** | **0.67** | **3.86** |
+| **Ketab OCR** | **0.08** (v3) · 0.14 (v7) | **3.72** | **0.65** | **4.34** |
 | ParisaOCR | 0.48 | 5.47 | – | 5.27 |
 | Microscopy | 0.38 | 5.26 | 1.88 | 6.07 |
 | Surya 2 | – | – | – | 6.15 |
@@ -68,7 +68,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | scanned books¹ | whole pages³ | OpenITI, checked against the page² |
 |---|---|---|---|
-| **Ketab OCR** (5.6 M, CPU) | **0.67** | **7.0** | **3.86** |
+| **Ketab OCR** (5.6 M, CPU) | **0.65** | **7.1** | **4.34** |
 | Qwen3-VL Persian OCR | 1.91 | – | 4.78 |
 | PaddleOCR-VL 1.6 | – | 20.7 | – |
 
@@ -120,8 +120,8 @@ itself.
 - Printed text only: no handwriting.
 - Formulas come out as pictures. Tables are read into rows and cells; merged cells can split wrongly.
 - Text in pictures is not read.
-- Some fonts print the zero as a ring nearly as big as the other digits; `v7` sometimes reads that ring as ۵
-  (`v3` rarely does). A fix is in training.
+- Some fonts print the zero as a ring nearly as big as the other digits; Ketab OCR sometimes reads that ring as ۵
+  (`v3` rarely does).
 
 ## Train on your own data
 
