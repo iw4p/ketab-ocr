@@ -39,7 +39,7 @@ A born-digital PDF keeps its own text layer; the searchable PDF is written only 
 ```python
 from ketab_ocr import KetabOCR
 
-ocr = KetabOCR.from_hub()  # downloads the reader once (v7, default)
+ocr = KetabOCR.from_hub()  # downloads the reader once (v8, default)
 print(ocr.read("line.png"))  # a path, a PIL image or a numpy array
 print(ocr.read_many(["line1.png", "line2.png"]))
 ```
@@ -58,7 +58,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | Arshasb | IDPL-PFOD | scanned books¹ | OpenITI, checked against the page² |
 |---|---|---|---|---|
-| **Ketab OCR** | **0.08** (v3) · 0.14 (v7) | **3.72** | **0.65** | **4.34** |
+| **Ketab OCR** | **0.08** (v3) · 0.11 (v8) | **3.66** | **0.66** | **3.98** |
 | ParisaOCR | 0.48 | 5.47 | – | 5.27 |
 | Microscopy | 0.38 | 5.26 | 1.88 | 6.07 |
 | Surya 2 | – | – | – | 6.15 |
@@ -68,7 +68,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | scanned books¹ | whole pages³ | OpenITI, checked against the page² |
 |---|---|---|---|
-| **Ketab OCR** (5.6 M, CPU) | **0.65** | **7.1** | **4.34** |
+| **Ketab OCR** (5.6 M, CPU) | **0.66** | **7.0** | **3.98** |
 | Qwen3-VL Persian OCR | 1.91 | – | 4.78 |
 | PaddleOCR-VL 1.6 | – | 20.7 | – |
 
@@ -76,7 +76,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 ² 39 classical lines hand-checked against the image: 31 of the 39 official labels differ from the page.
 ³ Page error on 39 scanned pages: reading plus reading order, against the book's EPUB text.
 
-The new default reader is `v7`; the scores above are `v7` unless a version is named. EasyOCR and PaddleOCR v5 were
+The new default reader is `v8`; the scores above are `v8` unless a version is named. EasyOCR and PaddleOCR v5 were
 also tested on OpenITI; both are far behind (12–14% against the official labels, see the model page).
 
 ## How it works
@@ -131,7 +131,7 @@ pip install -r train/requirements.txt
 python train/finetune.py --data my_lines --out my-model.onnx
 ```
 
-`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v7`, keeps the
+`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v8`, keeps the
 best epoch and writes `my-model.onnx` for the library.
 
 ## Development

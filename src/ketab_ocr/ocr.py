@@ -17,7 +17,7 @@ from ._onnx import session
 from .bidi import logical_from_visual
 
 HUB_REPO = "iw4p/ketab-ocr"
-DEFAULT_VERSION = "v7"
+DEFAULT_VERSION = "v8"
 LINE_HEIGHT = 48  # used when a model does not say which line height it reads
 MAX_WIDTH = 1600  # longer lines are squeezed to this width
 BATCH_PIXELS = 64 * 1024
@@ -49,7 +49,7 @@ class KetabOCR:
 
     @classmethod
     def from_hub(cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, **kwargs) -> KetabOCR:
-        """Load a model version (e.g. "v7", "v3") from the Hugging Face Hub."""
+        """Load a model version (e.g. "v8", "v3") from the Hugging Face Hub."""
         from huggingface_hub import hf_hub_download
 
         return cls(hf_hub_download(repo_id, f"models/{version}.onnx"), **kwargs)
