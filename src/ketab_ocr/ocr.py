@@ -41,6 +41,17 @@ class Recognition:
     confidence: float  # mean over the letters of the model's probability for each letter (0 when nothing was read)
 
 
+def hub_config(repo_id: str = HUB_REPO) -> dict:
+    """The repo's config.json (default version, model list). The Hub counts a model's downloads by requests for this
+    file. Never fails: offline or without the file, an empty dict."""
+    try:
+        from huggingface_hub import hf_hub_download
+
+        return json.loads(Path(hf_hub_download(repo_id, "config.json")).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
 class KetabOCR:
     """Persian OCR for printed text lines.
 
@@ -60,6 +71,7 @@ class KetabOCR:
         """Load a model version (e.g. "v9", "v3") from the Hugging Face Hub."""
         from huggingface_hub import hf_hub_download
 
+        hub_config(repo_id)
         return cls(hf_hub_download(repo_id, f"models/{version}.onnx"), **kwargs)
 
     def read(self, image: ImageLike, crop: bool = True, split: bool = True) -> str:

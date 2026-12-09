@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
-from ..ocr import DEFAULT_VERSION, HUB_REPO, KetabOCR
+from ..ocr import DEFAULT_VERSION, HUB_REPO, KetabOCR, hub_config
 from .analyze import Models, analyze_page
 from .book_rules import fix_book
 from .couplets import CoupletModel
@@ -59,6 +59,8 @@ def load_models(
 
         return hf_hub_download(repo_id, name)
 
+    if model_dir is None:
+        hub_config(repo_id)
     return Models(
         reader=KetabOCR(path(f"models/{version}.onnx"), threads=threads),
         lines=TextLineDetector(path(BOOK_MODELS["lines"]), threads=threads),

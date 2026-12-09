@@ -1,5 +1,10 @@
 # Ketab OCR – Persian OCR for printed books
 
+[![PyPI](https://img.shields.io/pypi/v/ketab-ocr)](https://pypi.org/project/ketab-ocr/)
+[![Downloads](https://static.pepy.tech/badge/ketab-ocr)](https://pepy.tech/project/ketab-ocr)
+[![Monthly downloads](https://img.shields.io/pypi/dm/ketab-ocr)](https://pypistats.org/packages/ketab-ocr)
+[![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97-models-yellow)](https://huggingface.co/iw4p/ketab-ocr)
+
 **Models and benchmarks:** [huggingface.co/iw4p/ketab-ocr](https://huggingface.co/iw4p/ketab-ocr) · **Package:** [pypi.org/project/ketab-ocr](https://pypi.org/project/ketab-ocr/)
 
 **The most accurate open-source Persian OCR model, measured against the printed page.** Ketab OCR turns a scanned
