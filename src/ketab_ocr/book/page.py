@@ -25,7 +25,9 @@ class Asset:
     file: str  # image file name inside the book's assets
     score: float
     cells: list[list[str]] = field(default_factory=list)  # tables: rows of cells, right to left
+    spans: list[list[list[int]]] = field(default_factory=list)  # tables: [rowspan, colspan] per cell (empty: all 1x1)
     caption_lines: list[int] = field(default_factory=list)
+    text: bool = False  # a picture made mostly of text lines (a chart of labelled boxes): its lines are output too
 
 
 @dataclass

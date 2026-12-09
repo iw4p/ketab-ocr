@@ -107,6 +107,7 @@ PDF / images ──► page image ──► text lines ──► reader ──�
 | reader | Ketab OCR reader: CNN + transformer, CTC, 5.6 M parameters | Apache-2.0 |
 | English lines | PaddleOCR PP-OCRv5 English recognizer (only tiny or blurry Latin text) | Apache-2.0 |
 | couplets | small transformer over a page's lines | Apache-2.0 |
+| tables | PaddleOCR SLANet+ table structure (ONNX export from RapidAI's rapid-table) | Apache-2.0 |
 
 - **Reader.** It is trained on rendered lines (120 Persian fonts, scan damage) and on real scanned-book lines whose
   text comes from the same book's EPUB. Two readers must agree with the label before a line is kept, and no training
@@ -115,6 +116,10 @@ PDF / images ──► page image ──► text lines ──► reader ──�
   or page number. Rules on geometry and text decide the role, with the layout regions as hints. Reading order is
   by column, right to left, with footnotes last and numbered notes in number order. On 120 hand-labelled pages
   (80 held out) the roles are 91.7% right, the reading order 93.1% and the couplet pairs 98.4% (F1).
+- **Tables.** The table model reads the grid from the table's image: cells, rows, columns and merged cells. Each line
+  our reader read goes into the cell it overlaps most, so the text inside the cells is ours. On 95 test tables it gets
+  86% of the structure right, against 30% when rows and columns are guessed from where the text sits. Merged cells
+  are kept in EPUB, HTML and Word; Markdown writes a merged cell's text once.
 - **Book rules.** These look across the whole book: running headers that repeat with small misreadings, chapter
   numbers, credits and stamps, and a table of contents built from the headings.
 - **Outputs.** EPUB 3 with a navigation table of contents. A Word document (.docx) with right-to-left paragraphs and
@@ -132,8 +137,9 @@ itself.
 ## Limits
 
 - Printed text only: no handwriting.
-- Formulas come out as pictures. Tables are read into rows and cells; merged cells can split wrongly.
-- Text in pictures is not read.
+- Formulas come out as pictures. Tables printed over a photo or a large watermark can still split cells wrongly.
+- Text in pictures is not read, except in pictures made mostly of text lines (charts of labelled boxes): their text
+  is written after the picture.
 - Some fonts print the zero as a ring nearly as big as the other digits; Ketab OCR sometimes reads that ring as ۵
   (`v3` rarely does).
 

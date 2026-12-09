@@ -29,6 +29,7 @@ class Block:
     text: str = ""
     parts: list[str] = field(default_factory=list)  # couplet: right half, left half
     rows: list[list[str]] = field(default_factory=list)  # table: rows of cells, right to left
+    spans: list[list[tuple[int, int]]] = field(default_factory=list)  # table: (rowspan, colspan) of each cell
     src: str = ""  # figure, ornament: assets/<file>
     caption: str = ""
     anchor: str = ""  # heading: its id in the chunk
@@ -58,8 +59,11 @@ class _Reader(HTMLParser):
             self.block.src = a.get("src") or ""
         elif tag == "tr" and self.block is not None:
             self.block.rows.append([])
+            self.block.spans.append([])
         elif tag in ("span", "td", "figcaption", "caption"):
             self.buf = []
+            if tag == "td" and self.block is not None and self.block.spans:
+                self.block.spans[-1].append((_count(a.get("rowspan")), _count(a.get("colspan"))))
 
     def handle_endtag(self, tag: str) -> None:
         b = self.block
@@ -88,6 +92,43 @@ class _Reader(HTMLParser):
         if self.block is not None:
             self.blocks.append(self.block)
         self.block, self.buf = None, None
+
+
+def _count(value: str | None) -> int:
+    return max(1, int(value)) if value and value.isdigit() else 1
+
+
+@dataclass
+class Slot:
+    """One position of a table's full grid."""
+
+    text: str
+    cell: int  # which cell covers it (a merged cell covers several slots)
+    top: bool  # the cell's first row
+    left: bool  # the cell's first column (columns counted from the right)
+    rows: int  # the cell's rowspan
+
+
+def grid(rows: list[list[str]], spans: list[list[tuple[int, int]]]) -> list[list[Slot]]:
+    """Rows of cells with spans -> the full grid, right to left (an empty slot where no cell reaches)."""
+    out: dict[tuple[int, int], Slot] = {}
+    n = 0
+    for r, row in enumerate(rows):
+        c = 0
+        for k, text in enumerate(row):
+            while (r, c) in out:
+                c += 1
+            rowspan, colspan = spans[r][k] if r < len(spans) and k < len(spans[r]) else (1, 1)
+            for dr in range(rowspan):
+                for dc in range(colspan):
+                    out[(r + dr, c + dc)] = Slot(text, n, dr == 0, dc == 0, rowspan)
+            n += 1
+            c += colspan
+    if not out:
+        return []
+    height, width = max(r for r, _ in out) + 1, max(c for _, c in out) + 1
+    blank = iter(range(n, n + height * width))
+    return [[out.get((r, c)) or Slot("", next(blank), True, True, 1) for c in range(width)] for r in range(height)]
 
 
 def blocks(chunks: Sequence[str]) -> list[Block]:
@@ -129,9 +170,9 @@ def markdown(items: Sequence[Block], levels: dict[str, int] | None = None, title
         elif b.kind == "code":
             fence = "````" if "```" in b.text else "```"
             out.append(f"{fence}\n{b.text}\n{fence}")
-        elif b.kind == "table" and b.rows:
-            width = max(len(r) for r in b.rows)
-            rows = [[_md(c) for c in r] + [""] * (width - len(r)) for r in b.rows]
+        elif b.kind == "table" and b.rows:  # Markdown has no merged cells: a merged cell's text is written once
+            rows = [[_md(x.text) if x.top and x.left else "" for x in r] for r in grid(b.rows, b.spans)]
+            width = max(len(r) for r in rows)
             table = ["| " + " | ".join(rows[0]) + " |", "|" + " --- |" * width]
             table += ["| " + " | ".join(r) + " |" for r in rows[1:]]
             out.extend(([_md(b.caption)] if b.caption else []) + ["\n".join(table)])
@@ -191,26 +232,40 @@ def _para(text: str, style: str | None = None, rtl: bool = True, extra: str = ""
     return f"<w:p>{f'<w:pPr>{ppr}</w:pPr>' if ppr else ''}{_runs(text, rtl)}</w:p>"
 
 
-def _cell(content: str, width: int) -> str:
-    return f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/></w:tcPr>{content}</w:tc>'
+def _cell(content: str, width: int, merge: str = "") -> str:
+    return f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{merge}</w:tcPr>{content}</w:tc>'
 
 
-def _table(rows: list[list[str]], borders: bool, cell_style: str | None) -> str:
-    width = max(len(r) for r in rows)
+def _table(
+    rows: list[list[str]], borders: bool, cell_style: str | None, spans: list[list[tuple[int, int]]] | None = None
+) -> str:
+    """A right-to-left table; ``spans``: (rowspan, colspan) of each cell, for merged cells (gridSpan / vMerge)."""
+    full = grid(rows, spans or [])
+    width = max(len(r) for r in full)
     total = 9000  # twentieths of a point: the A4 text width
     col = total // width
     line = '<w:{0} w:val="single" w:sz="4" w:space="0" w:color="888888"/>'
     edges = ("top", "left", "bottom", "right", "insideH", "insideV")
     tbl_borders = "".join(line.format(e) for e in edges) if borders else ""
-    grid = f'<w:gridCol w:w="{col}"/>' * width
+    columns = f'<w:gridCol w:w="{col}"/>' * width
     out = [
         f'<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="{total}" w:type="dxa"/><w:jc w:val="center"/>'
         f'<w:tblBorders>{tbl_borders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr>'
-        f"<w:tblGrid>{grid}</w:tblGrid>"
+        f"<w:tblGrid>{columns}</w:tblGrid>"
     ]
-    for r in rows:
-        cells = r + [""] * (width - len(r))
-        out.append("<w:tr>" + "".join(_cell(_para(c, cell_style), col) for c in cells) + "</w:tr>")
+    for r in full:
+        tcs = []
+        c = 0
+        while c < len(r):
+            slot, n = r[c], 1
+            while c + n < len(r) and r[c + n].cell == slot.cell:
+                n += 1
+            merge = (f'<w:gridSpan w:val="{n}"/>' if n > 1 else "") + (
+                "" if slot.rows == 1 else '<w:vMerge w:val="restart"/>' if slot.top else "<w:vMerge/>"
+            )
+            tcs.append(_cell(_para(slot.text if slot.top else "", cell_style), col * n, merge))
+            c += n
+        out.append("<w:tr>" + "".join(tcs) + "</w:tr>")
     out.append("</w:tbl>")
     return "".join(out)
 
@@ -332,7 +387,7 @@ def docx_bytes(
         elif b.kind == "table" and b.rows:
             if b.caption:
                 body.append(_para(b.caption, "Caption"))
-            body.append(_table(b.rows, borders=True, cell_style="TableText"))
+            body.append(_table(b.rows, borders=True, cell_style="TableText", spans=b.spans))
             body.append(_para("", extra='<w:spacing w:after="0"/>'))
         elif b.kind in ("figure", "ornament"):
             rel = image(b.src)

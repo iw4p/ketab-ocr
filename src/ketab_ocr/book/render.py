@@ -11,9 +11,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from html import escape
 
-from .geometry import contains_center
+from .geometry import contains_center, line_height
 from .page import Asset, Line, Page
 from .roles import OUT_OF_FLOW, Role
+from .rules import columns
 
 NOTE_START = re.compile(r"^[\(\[]?[0-9۰-۹٠-٩*]")
 TERM_NOTE = re.compile(r"^[^.:]{1,40}\.\s*[0-9۰-۹٠-٩]{1,3}\s*:")  # "Limoge .۲: ...": a Latin term's note
@@ -80,7 +81,7 @@ class BookRenderer:
         in_asset = {
             i
             for a in p.assets
-            if a.label in ("table", "picture")
+            if a.label in ("table", "picture") and not a.text
             for i, x in enumerate(lines)
             if contains_center(a.box, x.box)
         }
@@ -179,9 +180,45 @@ class BookRenderer:
 def _asset_html(a: Asset, lines: list[Line]) -> str:
     caption = " ".join(lines[i].text for i in a.caption_lines)
     if a.label == "table" and a.cells:
-        rows = "".join("<tr>" + "".join(f"<td>{escape(c)}</td>" for c in row) + "</tr>" for row in a.cells)
+        rows = "".join(
+            "<tr>" + "".join(f"<td{_span(a.spans, r, k)}>{escape(c)}</td>" for k, c in enumerate(row)) + "</tr>"
+            for r, row in enumerate(a.cells)
+        )
         return f"<table>{f'<caption>{escape(caption)}</caption>' if caption else ''}{rows}</table>"
     if a.label == "ornament":
         return f'<div class="orn"><img src="assets/{a.file}" alt=""/></div>'
     figcaption = f"<figcaption>{escape(caption)}</figcaption>" if caption else ""
-    return f'<figure><img src="assets/{a.file}" alt="{escape(caption)}"/>{figcaption}</figure>'
+    figure = f'<figure><img src="assets/{a.file}" alt="{escape(caption)}"/>{figcaption}</figure>'
+    return "\n".join([figure, *(f"<p>{escape(t)}</p>" for t in _figure_text(a, lines))]) if a.text else figure
+
+
+def _span(spans: list[list[list[int]]], r: int, k: int) -> str:
+    """rowspan/colspan attributes of cell k in row r (none for a 1x1 cell)."""
+    if r >= len(spans) or k >= len(spans[r]):
+        return ""
+    rowspan, colspan = spans[r][k]
+    return (f' rowspan="{rowspan}"' if rowspan > 1 else "") + (f' colspan="{colspan}"' if colspan > 1 else "")
+
+
+def _figure_text(a: Asset, lines: list[Line]) -> list[str]:
+    """The labels of a text picture (an org chart's boxes): columns right to left, each top to bottom, one paragraph
+    per box (lines that touch and overlap)."""
+    ids = [
+        i
+        for i, x in enumerate(lines)
+        if x.role == Role.FIGURE_TEXT and i not in a.caption_lines and contains_center(a.box, x.box)
+    ]
+    boxes = [x.box for x in lines]
+    hm = line_height([boxes[i] for i in ids])
+    out: list[str] = []
+    for col in columns(ids, boxes, hm):
+        prev = None
+        for i in sorted(col, key=lambda i: boxes[i][1]):
+            b = boxes[i]
+            joined = prev is not None and b[1] - prev[3] < 0.6 * hm and min(b[2], prev[2]) > max(b[0], prev[0])
+            if joined:
+                out[-1] += " " + lines[i].text
+            else:
+                out.append(lines[i].text)
+            prev = b
+    return [t for t in out if re.search(r"\w{2,}", t)]  # not a lone letter or mark from the drawing

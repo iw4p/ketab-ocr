@@ -3,4 +3,4 @@
 from .ocr import KetabOCR
 
 __all__ = ["KetabOCR"]
-__version__ = "1.5.1"
+__version__ = "1.6.0"

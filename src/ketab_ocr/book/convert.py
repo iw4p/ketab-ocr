@@ -21,6 +21,7 @@ from .page import Page
 from .render import CSS, BookRenderer
 from .searchable_pdf import write_searchable_pdf
 from .source import iter_pages
+from .tables import TableModel
 from .text_lines import TextLineDetector
 from .toc import table_of_contents
 
@@ -30,6 +31,7 @@ BOOK_MODELS = {
     "layout": "book/layout.onnx",
     "couplets": "book/couplets.onnx",
     "english": "book/english.onnx",
+    "tables": "book/tables.onnx",  # optional: without it tables are rebuilt from text positions
 }
 
 
@@ -67,7 +69,17 @@ def load_models(
         layout=LayoutDetector(path(BOOK_MODELS["layout"]), threads=threads),
         couplets=CoupletModel(path(BOOK_MODELS["couplets"]), threads=threads),
         english=EnglishReader(path(BOOK_MODELS["english"]), threads=threads) if english else None,
+        tables=_optional(lambda: TableModel(path(BOOK_MODELS["tables"]), threads=threads)),
     )
+
+
+def _optional(load: Callable[[], TableModel]) -> TableModel | None:
+    """A model older Hub revisions or model folders don't have: None (and the fallback) when it can't be loaded."""
+    try:
+        return load()
+    except Exception as e:  # not on the Hub / not in model_dir / no network
+        log.info("table model not loaded (%s): tables from text positions", e)
+        return None
 
 
 def convert(

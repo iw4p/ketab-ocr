@@ -5,7 +5,10 @@
 3. text       Ketab OCR reads every line; lines it reads as English go to the English reader too
 4. layout     rules + the detector's regions give roles, reading order and paragraph starts; the footnote separator
               rule and the watermark test adjust roles; the couplet model pairs the halves of verse lines
-5. assets     picture/table crops, table cells, captions linked to their picture
+5. assets     picture/table crops, table cells (the table model's grid filled with our lines), captions linked to
+              their picture; a picture made mostly of text
+              lines (a chart of labelled boxes) keeps its lines as text, and one that covers the whole page is no
+              picture at all (a scanned page the detector took for a photo)
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from .geometry import Box, area, contains_center, iou, line_height
 from .layout_detector import LayoutDetector, Region
 from .page import Asset, Line, Page, Source
 from .roles import Role
-from .tables import table_cells
+from .tables import TableModel, grid_table, table_cells
 from .text_lines import TextLineDetector
 
 ASSET_LABELS = {"picture", "table", "formula", "ornament"}
@@ -53,6 +56,20 @@ REGION_ROLE = {
     "picture": Role.FIGURE_TEXT,
 }
 WATERMARK_INK = (205, 235)  # faint grey print: on the hand-checked pages no real line falls in this band
+# a picture is text when it holds at least TEXT_PICTURE_LINES lines of two or more Persian/Arabic words and those are
+# most of its lines: org charts and scanned text are; photos, logos and circuit or graph labels (short Latin tokens,
+# numbers) are not. On 376 pictures of 17 test books 7 fire, all real text; at 4 lines covers and comic panels
+# would too, and at 7 lines and half, icon junk of infographics gets in.
+TEXT_PICTURE_LINES = 8
+TEXT_PICTURE_SHARE = 0.6
+WHOLE_PAGE = 0.85  # a text picture covering this much of the page is the page itself
+WORD = re.compile(r"[\u0621-\u064a\u0671-\u06d3\u06fa-\u06fc]{2,}")
+DIGITS = "[0-9۰-۹٠-٩]+"
+PAGE_OF = re.compile(  # 'صفحه ۵۰ از ۱۱۱', 'Page 3 of 9', '۵۰ از ۱۱۱': a page number, wherever the detector put it
+    rf"^[\s\-–—]*(?:(?:صفحه|page)\s*{DIGITS}(?:\s*(?:از|of|/)\s*{DIGITS})?|{DIGITS}\s*(?:از|of)\s*{DIGITS})[\s\-–—]*$",
+    re.IGNORECASE,
+)
+BARE_NUMBER = re.compile(rf"^[\s\-–—]*{DIGITS}[\s\-–—]*$")
 
 
 @dataclass
@@ -62,6 +79,7 @@ class Models:
     layout: LayoutDetector
     couplets: CoupletModel
     english: EnglishReader | None = None
+    tables: TableModel | None = None
 
 
 @dataclass
@@ -83,7 +101,7 @@ class Detections:
 
 def analyze_page(models: Models, name: str, image: Image.Image, source: Source | None = None) -> AnalyzedPage:
     gray = image.convert("L")
-    result = build_page(name, gray, detect(models, gray), models.couplets, source)
+    result = build_page(name, gray, detect(models, gray), models.couplets, source, models.tables)
     if image.mode != "L":  # pictures keep the page's colours
         colour = image.convert("RGB")
         result.crops = {a.file: colour.crop(asset_crop_box(a.box, image.size)) for a in result.page.assets}
@@ -99,11 +117,24 @@ def detect(models: Models, gray: Image.Image) -> Detections:
 
 
 def build_page(
-    name: str, gray: Image.Image, det: Detections, couplets: CoupletModel, source: Source | None = None
+    name: str,
+    gray: Image.Image,
+    det: Detections,
+    couplets: CoupletModel,
+    source: Source | None = None,
+    tables: TableModel | None = None,
 ) -> AnalyzedPage:
     """Layout, assets and captions from the detections."""
     width, height = gray.size
-    layout = structure(det.boxes, det.texts, det.regions, np.asarray(gray), couplets)
+    texty = _text_pictures(det.regions, det.boxes, det.texts)
+    tabular = _tables_seen_as_pictures(det.regions, det.boxes, det.texts)
+    regions = [
+        r
+        for r in det.regions
+        if not (id(r) in texty and area(r.box) >= WHOLE_PAGE * width * height) and id(r) not in tabular
+    ]
+    layout = structure(det.boxes, det.texts, regions, np.asarray(gray), couplets)
+    roles = _page_numbers(layout.roles, det.texts)
     lines = [
         Line(
             box=tuple(round(v) for v in b),  # type: ignore[arg-type]
@@ -113,9 +144,9 @@ def build_page(
             start=i in layout.starts,
             reader="english" if i in det.english else "ketab",
         )
-        for i, (b, t, v, r) in enumerate(zip(det.boxes, det.texts, det.visuals, layout.roles))
+        for i, (b, t, v, r) in enumerate(zip(det.boxes, det.texts, det.visuals, roles))
     ]
-    assets, crops = _assets(name, gray, det.regions, det.boxes, det.texts)
+    assets, crops = _assets(name, gray, regions, det.boxes, det.texts, texty, tables)
     _link_captions(assets, lines, height)
     page = Page(
         name=name,
@@ -251,9 +282,50 @@ def _drop_watermarks(roles: list[Role], boxes: list[Box], gray: np.ndarray) -> l
     return [Role.OTHER if lo < v < hi else r for r, v in zip(roles, ink)]
 
 
-def _assets(name: str, gray: Image.Image, regions: list[Region], boxes: list[Box], texts: list[str]):
+def _text_pictures(regions: list[Region], boxes: list[Box], texts: list[str]) -> set[int]:
+    """ids of the picture regions that are made of text lines (see TEXT_PICTURE_LINES)."""
+    out = set()
+    for r in regions:
+        if r.label != "picture" or r.score < ASSET_MIN_SCORE:
+            continue
+        inside = [i for i, b in enumerate(boxes) if contains_center(r.box, b)]
+        wordy = sum(len(WORD.findall(texts[i] or "")) >= 2 for i in inside)
+        if wordy >= TEXT_PICTURE_LINES and wordy >= TEXT_PICTURE_SHARE * len(inside):
+            out.add(id(r))
+    return out
+
+
+def _tables_seen_as_pictures(regions: list[Region], boxes: list[Box], texts: list[str]) -> set[int]:
+    """ids of picture regions that are also found as a table and hold TEXT_PICTURE_LINES lines of words (a signed table
+    of names): the table is kept, whatever the scores. A chart found both ways (numbers, Latin labels) stays a
+    picture."""
+    tables = [r for r in regions if r.label == "table" and r.score >= ASSET_MIN_SCORE]
+    out = set()
+    for r in regions:
+        if r.label != "picture" or not any(iou(r.box, t.box) > 0.6 for t in tables):
+            continue
+        inside = [i for i, b in enumerate(boxes) if contains_center(r.box, b)]
+        if sum(len(WORD.findall(texts[i] or "")) >= 2 for i in inside) >= TEXT_PICTURE_LINES:
+            out.add(id(r))
+    return out
+
+
+def _page_numbers(roles: list[Role], texts: list[str]) -> list[Role]:
+    """'صفحه N از M' is a page number wherever it sits."""
+    return [Role.PAGE_NUMBER if PAGE_OF.match(t or "") else r for r, t in zip(roles, texts)]
+
+
+def _assets(
+    name: str,
+    gray: Image.Image,
+    regions: list[Region],
+    boxes: list[Box],
+    texts: list[str],
+    texty: frozenset[int] | set[int] = frozenset(),
+    table_model: TableModel | None = None,
+):
     """Crops of pictures, tables, formulas and ornaments. A region found twice (as a table and as a picture) is kept
-    once, under its more confident label."""
+    once, under its more confident label. ``texty``: ids of the picture regions made of text lines."""
     width, height = gray.size
     kept: list[Region] = []
     for r in sorted(
@@ -267,10 +339,18 @@ def _assets(name: str, gray: Image.Image, regions: list[Region], boxes: list[Box
         x0, y0, x1, y1 = (int(v) for v in r.box)
         file = f"{name}_{len(assets):02d}_{r.label}.png"
         crops[file] = gray.crop(asset_crop_box((x0, y0, x1, y1), (width, height)))
-        asset = Asset(label=r.label, box=(x0, y0, x1, y1), file=file, score=round(r.score, 3))
+        asset = Asset(label=r.label, box=(x0, y0, x1, y1), file=file, score=round(r.score, 3), text=id(r) in texty)
         if r.label == "table":
             inside = [i for i, b in enumerate(boxes) if contains_center(asset.box, b)]
-            asset.cells = table_cells([boxes[i] for i in inside], [texts[i] for i in inside])
+            found = None
+            if table_model is not None:
+                cells = table_model.cells(np.asarray(gray), asset.box)
+                found = grid_table(cells, [boxes[i] for i in inside], [texts[i] for i in inside])
+            if found is not None:
+                asset.cells = found.rows
+                asset.spans = [[list(s) for s in row] for row in found.spans]
+            else:
+                asset.cells = table_cells([boxes[i] for i in inside], [texts[i] for i in inside])
         assets.append(asset)
     return assets, crops
 
@@ -288,7 +368,10 @@ def _link_captions(assets: list[Asset], lines: list[Line], height: int) -> None:
     every photo of a product grid. With two or more assets of a kind on the page, the side that gives more captions
     an asset wins (the nearest asset could be the next row's photo); otherwise the nearest asset does.
     """
-    captions = [i for i, line in enumerate(lines) if line.role == Role.CAPTION]
+    # a bare number is never a caption (a page number, or a stray digit of the text the detector boxed as one)
+    captions = [
+        i for i, line in enumerate(lines) if line.role == Role.CAPTION and not BARE_NUMBER.match(line.text or "")
+    ]
     for label in sorted({a.label for a in assets} - {"ornament"}):
         targets = [k for k, a in enumerate(assets) if a.label == label]
         links = _caption_links(captions, targets, assets, lines, height, "near")
