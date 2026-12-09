@@ -111,12 +111,15 @@ def test_two_lines_in_one_image(ocr):
 
     a, b = Image.open(DATA / "line.png").convert("L"), Image.open(DATA / "line_numbers.png").convert("L")
     both = Image.new("L", (max(a.width, b.width), a.height + b.height + 10), 255)
-    both.paste(a, (both.width - a.width, 0)); both.paste(b, (both.width - b.width, a.height + 10))
-    assert ocr.read(both) == "کتاب خواندن بهترین راه برای یادگیری است.\nاین کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد."
+    both.paste(a, (both.width - a.width, 0))
+    both.paste(b, (both.width - b.width, a.height + 10))
+    first, second = "کتاب خواندن بهترین راه برای یادگیری است.", "این کتاب در سال ۱۴۰۲ با قیمت ۲۵۰٬۰۰۰ تومان چاپ شد."
+    assert ocr.read(both) == f"{first}\n{second}"
     assert "\n" not in ocr.read(both, split=False)
 
 
 def test_white_text_on_black(ocr):
     from PIL import Image, ImageOps
 
-    assert ocr.read(ImageOps.invert(Image.open(DATA / "line.png").convert("L"))) == "کتاب خواندن بهترین راه برای یادگیری است."
+    inverted = ImageOps.invert(Image.open(DATA / "line.png").convert("L"))
+    assert ocr.read(inverted) == "کتاب خواندن بهترین راه برای یادگیری است."

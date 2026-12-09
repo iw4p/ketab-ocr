@@ -24,7 +24,8 @@ BATCH_PIXELS = 64 * 1024
 PAD_RIGHT = 16  # blank columns after each line, as the model saw in training
 FLATTEN = os.environ.get("KETAB_FLATTEN", "1") == "1"
 UNEVEN = float(os.environ.get("KETAB_UNEVEN", 40))  # paper brightness range that counts as uneven lighting
-INK_LEVEL = float(os.environ.get("KETAB_INK_LEVEL", 0.5))  # ink is darker than this point between the darkest ink and the paper
+# ink is darker than this point between the darkest ink and the paper
+INK_LEVEL = float(os.environ.get("KETAB_INK_LEVEL", 0.5))
 GROW = float(os.environ.get("KETAB_GROW", 0.3))  # how far (in line heights) stroke edges may widen the box
 GAP = float(os.environ.get("KETAB_GAP", 0.15))  # row gaps up to this (in line heights) are inside a line
 FAINT = float(os.environ.get("KETAB_FAINT", 100))  # ink-to-paper range below which print counts as faint
@@ -89,8 +90,13 @@ class KetabOCR:
             if len(g) == 1 or not parts:
                 results.append(lines[g[0]] if len(g) == 1 else Recognition("", "", 0.0))
             else:
-                results.append(Recognition("\n".join(r.text for r in parts), "\n".join(r.visual for r in parts),
-                                           float(np.mean([r.confidence for r in parts]))))
+                results.append(
+                    Recognition(
+                        "\n".join(r.text for r in parts),
+                        "\n".join(r.visual for r in parts),
+                        float(np.mean([r.confidence for r in parts])),
+                    )
+                )
         return results
 
     def _recognize_lines(self, inputs: list[np.ndarray]) -> list[Recognition]:
@@ -184,7 +190,8 @@ def normalize_contrast(gray: np.ndarray, gentle: bool = False) -> np.ndarray:
         paper = _paper(gray)
         p_lo, p_hi = (float(v) for v in np.percentile(paper, (5, 95)))
         if FLATTEN and (not gentle or p_hi - p_lo > UNEVEN):
-            gray = np.clip(gray.astype(np.float32) / np.maximum(paper.astype(np.float32), 1) * 255, 0, 255).astype(np.uint8)
+            flat = gray.astype(np.float32) / np.maximum(paper.astype(np.float32), 1) * 255
+            gray = np.clip(flat, 0, 255).astype(np.uint8)
     lo, hi = (float(v) for v in np.percentile(gray, (1, 99)))
     if not gentle or hi - lo < FAINT:
         gray = _stretch(gray)
