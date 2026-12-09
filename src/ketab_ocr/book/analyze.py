@@ -212,7 +212,7 @@ def line_crop(gray: np.ndarray, b: Box) -> np.ndarray:
 
 def _read(models: Models, gray: np.ndarray, boxes: list[Box]) -> tuple[list[str], list[str], set[int]]:
     crops = [line_crop(gray, b) for b in boxes]
-    reads = models.reader.recognize(crops) if crops else []
+    reads = models.reader.recognize(crops, split=False) if crops else []  # one detected line per crop
     texts = [r.text for r in reads]
     visuals = [r.visual for r in reads]
     english: set[int] = set()

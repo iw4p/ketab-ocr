@@ -39,10 +39,15 @@ A born-digital PDF keeps its own text layer; the searchable PDF is written only 
 ```python
 from ketab_ocr import KetabOCR
 
-ocr = KetabOCR.from_hub()  # downloads the reader once (v8, default)
+ocr = KetabOCR.from_hub()  # downloads the reader once (v9, default)
 print(ocr.read("line.png"))  # a path, a PIL image or a numpy array
 print(ocr.read_many(["line1.png", "line2.png"]))
 ```
+
+The image can be a screenshot, a phone photo or a cut-out from a form: the reader finds the text in it, frames it the
+way it was trained, turns light text on a dark background around, and evens out shading and faint print. An image with
+several lines one above the other is read line by line (lines joined with `"\n"`; `split=False` reads it as one line).
+`crop=False` reads the image exactly as given.
 
 ```bash
 ketab-ocr line.png
@@ -58,7 +63,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | Arshasb | IDPL-PFOD | scanned books¹ | OpenITI, checked against the page² |
 |---|---|---|---|---|
-| **Ketab OCR** | **0.08** (v3) · 0.11 (v8) | **3.66** | **0.66** | **3.98** |
+| **Ketab OCR** | **0.08** (v3) · 0.09 (v9) | **3.65** | **0.65** (v7) · 0.68 (v9) | **3.98** (v8) · 4.30 (v9) |
 | ParisaOCR | 0.48 | 5.47 | – | 5.27 |
 | Microscopy | 0.38 | 5.26 | 1.88 | 6.07 |
 | Surya 2 | – | – | – | 6.15 |
@@ -68,7 +73,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | scanned books¹ | whole pages³ | OpenITI, checked against the page² |
 |---|---|---|---|
-| **Ketab OCR** (5.6 M, CPU) | **0.66** | **7.0** | **3.98** |
+| **Ketab OCR** (5.6 M, CPU) | **0.68** | **7.0** | **4.30** |
 | Qwen3-VL Persian OCR | 1.91 | – | 4.78 |
 | PaddleOCR-VL 1.6 | – | 20.7 | – |
 
@@ -76,7 +81,8 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 ² 39 classical lines hand-checked against the image: 31 of the 39 official labels differ from the page.
 ³ Page error on 39 scanned pages: reading plus reading order, against the book's EPUB text.
 
-The new default reader is `v8`; the scores above are `v8` unless a version is named. EasyOCR and PaddleOCR v5 were
+The new default reader is `v9`, much better than `v8` at small print (12-pixel text: 9.0% error instead of 12.4%);
+the scores above are `v9` unless a version is named. EasyOCR and PaddleOCR v5 were
 also tested on OpenITI; both are far behind (12–14% against the official labels, see the model page).
 
 ## How it works
@@ -131,7 +137,7 @@ pip install -r train/requirements.txt
 python train/finetune.py --data my_lines --out my-model.onnx
 ```
 
-`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v8`, keeps the
+`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v9`, keeps the
 best epoch and writes `my-model.onnx` for the library.
 
 ## Development

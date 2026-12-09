@@ -91,7 +91,7 @@ class Reader(nn.Module):
 
 
 def load_base(base, repo_id):
-    """A released version ("v8") from the Hub, or a local .safetensors file from an earlier fine-tune."""
+    """A released version ("v9") from the Hub, or a local .safetensors file from an earlier fine-tune."""
     path = base if base.endswith(".safetensors") else hf_hub_download(repo_id, f"pytorch/{base}.safetensors")
     with safe_open(path, "pt") as f:
         meta = f.metadata()
@@ -239,7 +239,7 @@ def main():
     parser = argparse.ArgumentParser(description="Fine-tune Ketab OCR on your own text lines.")
     parser.add_argument("--data", required=True, help="folder with labels.tsv and the line images")
     parser.add_argument("--out", required=True, help="where to write the fine-tuned .onnx model")
-    parser.add_argument("--base", default="v8", help="version to start from (default: v8) or a .safetensors file")
+    parser.add_argument("--base", default="v9", help="version to start from (default: v9) or a .safetensors file")
     parser.add_argument("--repo", default=HUB_REPO)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--lr", type=float, default=3e-4)
