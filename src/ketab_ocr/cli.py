@@ -1,6 +1,7 @@
 """Command line.
 
-ketab-ocr book.pdf -o out/            whole book -> out/book.epub, out/book.html, out/searchable.pdf
+ketab-ocr book.pdf -o out/            whole book -> out/book.epub, book.docx (Word), book.md, book.html,
+                                      searchable.pdf
 ketab-ocr book.pdf --pages 1-20       some pages only
 ketab-ocr line1.png line2.png         single text lines -> text (as in 1.x)
 """
@@ -62,6 +63,8 @@ def _book(args: argparse.Namespace) -> int:
     result = convert(args.inputs, out, pages=pages, title=args.title, models=models, progress=progress)
     print(file=sys.stderr)
     print(result.epub)
+    print(result.docx)
+    print(result.markdown)
     if result.searchable_pdf:
         print(result.searchable_pdf)
     return 0

@@ -6,6 +6,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 from PIL import Image
@@ -30,7 +31,7 @@ def iter_pages(path: str | Path, pages: Sequence[int] | None = None) -> Iterator
     if path.suffix.lower() == ".pdf":
         yield from _pdf_pages(path, pages)
     elif path.suffix.lower() in IMAGE_SUFFIXES:
-        yield PageImage(path.stem, Image.open(path).convert("L"), None)
+        yield PageImage(path.stem, colour_or_gray(Image.open(path)), None)
     else:
         raise ValueError(f"not a PDF or an image: {path}")
 
@@ -48,12 +49,23 @@ def _pdf_pages(path: Path, pages: Sequence[int] | None) -> Iterator[PageImage]:
             scan = _is_scan(page, width * height)
             # a scan's text layer, if it has one, is someone's old OCR: it does not count as text
             has_text = not scan and page.get_textpage().count_chars() > 20
-            image = page.render(scale=scale).to_pil().convert("L")
+            image = colour_or_gray(page.render(scale=scale).to_pil())
             yield PageImage(
                 f"{path.stem[:30]}_p{number:04d}", image, Source(str(path), number - 1, scale, has_text, scan)
             )
     finally:
         pdf.close()
+
+
+def colour_or_gray(image: Image.Image) -> Image.Image:
+    """RGB when the page has colour, else grayscale: the reader works on gray, but pictures and the searchable PDF keep
+    the page's colours."""
+    if image.mode in ("1", "L", "LA", "I", "I;16", "F"):
+        return image.convert("L")
+    rgb = image.convert("RGB")
+    small = np.asarray(rgb.reduce(4) if min(rgb.size) >= 64 else rgb, dtype=np.int16)
+    spread = small.max(axis=2) - small.min(axis=2)
+    return rgb if np.percentile(spread, 99.5) >= 16 else rgb.convert("L")
 
 
 def _is_scan(page: pdfium.PdfPage, page_area: float) -> bool:

@@ -3,7 +3,8 @@
 **Models and benchmarks:** [huggingface.co/iw4p/ketab-ocr](https://huggingface.co/iw4p/ketab-ocr) · **Package:** [pypi.org/project/ketab-ocr](https://pypi.org/project/ketab-ocr/)
 
 **The most accurate open-source Persian OCR model, measured against the printed page.** Ketab OCR turns a scanned
-Persian book (PDF or page images) into an EPUB and a searchable PDF. It can also read single text lines.
+Persian book (PDF or page images) into an EPUB, a Word document, Markdown and a searchable PDF. It can also read
+single text lines.
 
 - **Small and local:** the reader has 5.6 M parameters and runs on a laptop CPU. All models are ONNX, so a plain
   `pip install` brings no PyTorch or Paddle.
@@ -18,7 +19,7 @@ pip install ketab-ocr
 ## Books
 
 ```bash
-ketab-ocr book.pdf -o out/            # out/book.epub, out/book.html, out/searchable.pdf
+ketab-ocr book.pdf -o out/            # out/book.epub, book.docx, book.md, book.html, searchable.pdf
 ketab-ocr book.pdf --pages 1-20       # some pages only
 ketab-ocr page1.png page2.png --page  # page images
 ```
@@ -27,7 +28,7 @@ ketab-ocr page1.png page2.png --page  # page images
 from ketab_ocr.book import convert
 
 result = convert("book.pdf", "out/", title="My book")
-print(result.epub, result.searchable_pdf)
+print(result.epub, result.docx, result.markdown, result.searchable_pdf)
 for page in result.pages:  # every line with its box, role and text
     print(page.name, [(line.role, line.text) for line in page.lines][:3])
 ```
@@ -111,8 +112,10 @@ PDF / images ──► page image ──► text lines ──► reader ──�
   (80 held out) the roles are 91.7% right, the reading order 93.1% and the couplet pairs 98.4% (F1).
 - **Book rules.** These look across the whole book: running headers that repeat with small misreadings, chapter
   numbers, credits and stamps, and a table of contents built from the headings.
-- **Outputs.** EPUB 3 with a navigation table of contents. One HTML file. A searchable PDF that keeps the original
-  page images under an invisible text layer.
+- **Outputs.** EPUB 3 with a navigation table of contents. A Word document (.docx) with right-to-left paragraphs and
+  tables, headings for Word's navigation pane, couplets side by side and the pictures. Markdown with the pictures in
+  `assets/`. One HTML file. A searchable PDF that keeps the original scanned images (colours and resolution as
+  scanned) under an invisible text layer; an old text layer on the scan is taken out.
 
 ## Why the printed page
 

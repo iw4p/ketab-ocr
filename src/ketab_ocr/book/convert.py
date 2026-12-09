@@ -15,6 +15,7 @@ from .book_rules import fix_book
 from .couplets import CoupletModel
 from .english import EnglishReader
 from .epub import write_epub
+from .export import write_docx, write_markdown
 from .layout_detector import LayoutDetector
 from .page import Page
 from .render import CSS, BookRenderer
@@ -38,6 +39,8 @@ class Result:
     html: Path
     searchable_pdf: Path | None  # None when no page needed a text layer (born-digital PDF, images)
     pages: list[Page]
+    markdown: Path | None = None
+    docx: Path | None = None
 
 
 def load_models(
@@ -77,8 +80,9 @@ def convert(
     """Convert a PDF (or several PDFs / page images, in order) into ``out_dir``.
 
     ``pages``: 1-based page numbers to convert (PDF inputs only; all pages when None).
-    Writes ``book.epub``, ``book.html``, ``searchable.pdf`` (PDF pages without real text only), ``pages/*.json``
-    (plus ``pages/*.jpg`` for scanned pages, used for the searchable PDF) and ``assets/*.png``.
+    Writes ``book.epub``, ``book.html``, ``book.md``, ``book.docx`` (Word), ``searchable.pdf`` (PDF pages without
+    real text only), ``pages/*.json`` (plus ``pages/*.jpg`` for scanned pages, used for the searchable PDF) and
+    ``assets/*.png``.
     """
     paths = [Path(inputs)] if isinstance(inputs, (str, Path)) else [Path(p) for p in inputs]
     out = Path(out_dir)
@@ -102,7 +106,8 @@ def convert(
 
 
 def build_outputs(pages: list[Page], out: str | Path, title: str) -> Result:
-    """Book-level fixes, then EPUB, HTML and the searchable PDF from analysed pages (also used to rebuild from JSON)."""
+    """Book-level fixes, then EPUB, HTML, Markdown, Word and the searchable PDF from analysed pages (also used to
+    rebuild from JSON)."""
     out = Path(out)
     fix_book(pages)
     renderer = BookRenderer()
@@ -115,10 +120,14 @@ def build_outputs(pages: list[Page], out: str | Path, title: str) -> Result:
         f'<html dir="rtl"><head><meta charset="utf-8"><title>{escape(title)}</title><style>{CSS}</style></head><body>'
     )
     (out / "book.html").write_text(html + "<hr/>".join(chunks) + "</body></html>", encoding="utf-8")
+    write_markdown(out / "book.md", chunks, toc, title)
+    write_docx(out / "book.docx", chunks, toc, title, out)
     pdf_path = out / "searchable.pdf"
     written = write_searchable_pdf(pages, out / "pages", pdf_path)
     log.info("%s: %d pages, %d headings, %d searchable PDF pages", out, len(pages), len(renderer.headings), written)
-    return Result(out / "book.epub", out / "book.html", pdf_path if written else None, pages)
+    return Result(
+        out / "book.epub", out / "book.html", pdf_path if written else None, pages, out / "book.md", out / "book.docx"
+    )
 
 
 def load_pages(out_dir: str | Path) -> list[Page]:

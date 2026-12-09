@@ -1,7 +1,7 @@
-"""Whole pages and books: PDF or page images -> EPUB, HTML and searchable PDF.
+"""Whole pages and books: PDF or page images -> EPUB, Word (.docx), Markdown, HTML and searchable PDF.
 
 >>> from ketab_ocr.book import convert
->>> convert("book.pdf", "out/")          # out/book.epub, out/book.html, out/searchable.pdf
+>>> convert("book.pdf", "out/")          # out/book.epub, book.docx, book.md, book.html, searchable.pdf
 """
 
 from .convert import Result, build_outputs, convert, load_models, load_pages

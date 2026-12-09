@@ -22,9 +22,11 @@ FONT_KEY = "FGL"
 
 
 def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str | Path) -> int:
-    """Add a text layer to the PDF pages that need one (scans, or vector pages without text). A scan is rebuilt from
-    its rendered image ``<image_dir>/<page name>.jpg``, so an old junk text layer does not stay searchable. Returns
-    the number of pages written; nothing is written when no page needs a layer."""
+    """Add a text layer to the PDF pages that need one (scans, or vector pages without text). A scan keeps its own
+    image (colours and resolution as in the original) with any old text layer taken out, so someone's old OCR does
+    not stay searchable; a page whose text cannot be taken out is rebuilt from its rendered image
+    ``<image_dir>/<page name>.jpg``. Returns the number of pages written; nothing is written when no page needs a
+    layer."""
     out = pikepdf.Pdf.new()
     keep_open: list[pikepdf.Pdf] = []
     originals: dict[str, pikepdf.Pdf] = {}
@@ -34,15 +36,15 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
         src = page.source
         if src is None or src.has_text:
             continue
-        if src.scan:
+        if src.pdf not in originals:
+            originals[src.pdf] = pikepdf.Pdf.open(src.pdf)
+        if src.scan and not _copy_without_text(out, originals[src.pdf].pages[src.index]):
             buffer = io.BytesIO()
             Image.open(Path(image_dir) / f"{page.name}.jpg").save(buffer, "PDF", resolution=72 * src.scale)
             one = pikepdf.Pdf.open(io.BytesIO(buffer.getvalue()))
             keep_open.append(one)
             out.pages.append(one.pages[0])
-        else:
-            if src.pdf not in originals:
-                originals[src.pdf] = pikepdf.Pdf.open(src.pdf)
+        elif not src.scan:
             out.pages.append(originals[src.pdf].pages[src.index])
         pdf_page = out.pages[-1]
         mb = [float(v) for v in pdf_page.mediabox]
@@ -51,6 +53,60 @@ def write_searchable_pdf(pages: Sequence[Page], image_dir: str | Path, path: str
     if written:
         out.save(path)
     return written
+
+
+def _copy_without_text(out: pikepdf.Pdf, page: pikepdf.Page) -> bool:
+    """Append a copy of a scanned page with every text object (BT ... ET) removed from its content and from the forms
+    it draws; the original file is never changed. False (nothing appended) when the page is rotated or cropped (the
+    text layer is placed in the rendered page's frame) or its content cannot be parsed."""
+    rotate, crop = _inherited(page.obj, Name.Rotate), _inherited(page.obj, Name.CropBox)
+    media = [float(v) for v in page.mediabox]
+    if (rotate is not None and int(rotate) % 360) or (crop is not None and [float(v) for v in crop] != media):
+        return False
+    out.pages.append(page)
+    copy = out.pages[-1]
+    try:
+        copy.obj.Contents = out.make_stream(_strip_text(copy))
+        _strip_forms(copy.obj.get(Name.Resources), set(), 0)
+    except (pikepdf.PdfError, ValueError, TypeError):
+        del out.pages[-1]
+        return False
+    return True
+
+
+def _inherited(obj, key):
+    """A page attribute, set on the page or on a page-tree node above it."""
+    for _ in range(32):
+        if obj is None:
+            return None
+        if key in obj:
+            return obj[key]
+        obj = obj.get(Name.Parent)
+    return None
+
+
+def _strip_text(content) -> bytes:
+    kept, inside = [], False
+    for instruction in pikepdf.parse_content_stream(content):
+        op = str(instruction.operator)
+        if op == "BT":
+            inside = True
+        elif op == "ET":
+            inside = False
+        elif not inside:
+            kept.append(instruction)
+    return pikepdf.unparse_content_stream(kept)
+
+
+def _strip_forms(resources, seen: set, depth: int) -> None:
+    if resources is None or depth > 3 or Name.XObject not in resources:
+        return
+    for _, xobject in resources.XObject.items():
+        if xobject.get(Name.Subtype) != Name.Form or xobject.objgen in seen:
+            continue
+        seen.add(xobject.objgen)
+        xobject.write(_strip_text(xobject))
+        _strip_forms(xobject.get(Name.Resources), seen, depth + 1)
 
 
 def _runs(page: Page, mediabox: list[float], scale: float) -> list[tuple[list[float], str]]:

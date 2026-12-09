@@ -83,7 +83,11 @@ class Detections:
 
 def analyze_page(models: Models, name: str, image: Image.Image, source: Source | None = None) -> AnalyzedPage:
     gray = image.convert("L")
-    return build_page(name, gray, detect(models, gray), models.couplets, source)
+    result = build_page(name, gray, detect(models, gray), models.couplets, source)
+    if image.mode != "L":  # pictures keep the page's colours
+        colour = image.convert("RGB")
+        result.crops = {a.file: colour.crop(asset_crop_box(a.box, image.size)) for a in result.page.assets}
+    return result
 
 
 def detect(models: Models, gray: Image.Image) -> Detections:
@@ -262,13 +266,19 @@ def _assets(name: str, gray: Image.Image, regions: list[Region], boxes: list[Box
     for r in sorted(kept, key=lambda r: r.box[1]):
         x0, y0, x1, y1 = (int(v) for v in r.box)
         file = f"{name}_{len(assets):02d}_{r.label}.png"
-        crops[file] = gray.crop((max(0, x0 - 4), max(0, y0 - 4), min(width, x1 + 4), min(height, y1 + 4)))
+        crops[file] = gray.crop(asset_crop_box((x0, y0, x1, y1), (width, height)))
         asset = Asset(label=r.label, box=(x0, y0, x1, y1), file=file, score=round(r.score, 3))
         if r.label == "table":
             inside = [i for i, b in enumerate(boxes) if contains_center(asset.box, b)]
             asset.cells = table_cells([boxes[i] for i in inside], [texts[i] for i in inside])
         assets.append(asset)
     return assets, crops
+
+
+def asset_crop_box(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:
+    """An asset's box with a 4-pixel margin, inside the page."""
+    x0, y0, x1, y1 = (int(v) for v in box)
+    return max(0, x0 - 4), max(0, y0 - 4), min(size[0], x1 + 4), min(size[1], y1 + 4)
 
 
 def _link_captions(assets: list[Asset], lines: list[Line], height: int) -> None:
