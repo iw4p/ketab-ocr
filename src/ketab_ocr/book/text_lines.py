@@ -19,6 +19,9 @@ from .geometry import Box
 
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
+SMALL = 160  # images less tall than this (a few cut-out lines) are enlarged to this height before detection...
+MAX_ZOOM = 4.0  # ...by at most this much
+MARGIN = 8  # pixels of edge added around a small image first, so lines touching its edge are found whole
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,25 @@ class TextLineDetector:
         self.settings = settings
 
     def detect(self, gray: np.ndarray) -> list[Box]:
-        """``gray``: a page as a 2-D uint8 array. Returns line boxes ``(x0, y0, x1, y1)``."""
+        """``gray``: a page as a 2-D uint8 array. Returns line boxes ``(x0, y0, x1, y1)``.
+
+        A small image (a few lines cut out of a page, a screenshot of a sentence) gets a margin and is enlarged first:
+        the detector misses lines that touch the edge and merges or drops lines only a dozen pixels tall."""
+        height, width = gray.shape
+        if height >= SMALL:
+            return self._detect(gray)
+        padded = cv2.copyMakeBorder(gray, MARGIN, MARGIN, MARGIN, MARGIN, cv2.BORDER_REPLICATE)
+        scale = min(MAX_ZOOM, SMALL / padded.shape[0])
+        big = cv2.resize(padded, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1 else padded
+        boxes = []
+        for b in self._detect(big):
+            x0, y0 = max(0.0, b[0] / scale - MARGIN), max(0.0, b[1] / scale - MARGIN)
+            x1, y1 = min(float(width), b[2] / scale - MARGIN), min(float(height), b[3] / scale - MARGIN)
+            if x1 - x0 >= 2 and y1 - y0 >= 2:
+                boxes.append((x0, y0, x1, y1))
+        return boxes
+
+    def _detect(self, gray: np.ndarray) -> list[Box]:
         height, width = gray.shape
         prob = self.session.run(None, {self.input_name: preprocess(gray, self.settings.long_side)})[0][0, 0]
         return [_axis_box(q) for q in boxes_from_map(prob, width, height, self.settings)]

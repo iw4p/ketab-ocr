@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 from PIL import Image
 
@@ -62,8 +63,12 @@ WATERMARK_INK = (205, 235)  # faint grey print: on the hand-checked pages no rea
 # would too, and at 7 lines and half, icon junk of infographics gets in.
 TEXT_PICTURE_LINES = 8
 TEXT_PICTURE_SHARE = 0.6
+SNIPPET_LINES = 8  # an image at most this many line heights tall is a snippet, not a page
+TEXT_COVER = 0.5  # ...or with line boxes over this much of its area (a line on a photo or a textured background)
+TEXT_INK = 0.85  # a "picture" with this much of its ink in lines of words is text (a cut-out paragraph)
 WHOLE_PAGE = 0.85  # a text picture covering this much of the page is the page itself
 WORD = re.compile(r"[\u0621-\u064a\u0671-\u06d3\u06fa-\u06fc]{2,}")
+LETTERS = re.compile(r"[^\W\d_]{2,}")  # a word of two letters or more, any script
 DIGITS = "[0-9۰-۹٠-٩]+"
 PAGE_OF = re.compile(  # 'صفحه ۵۰ از ۱۱۱', 'Page 3 of 9', '۵۰ از ۱۱۱': a page number, wherever the detector put it
     rf"^[\s\-–—]*(?:(?:صفحه|page)\s*{DIGITS}(?:\s*(?:از|of|/)\s*{DIGITS})?|{DIGITS}\s*(?:از|of)\s*{DIGITS})[\s\-–—]*$",
@@ -127,7 +132,9 @@ def build_page(
     """Layout, assets and captions from the detections."""
     width, height = gray.size
     texty = _text_pictures(det.regions, det.boxes, det.texts)
-    tabular = _tables_seen_as_pictures(det.regions, det.boxes, det.texts)
+    tabular = _tables_seen_as_pictures(det.regions, det.boxes, det.texts) | _covered_by_text(
+        det.regions, det.boxes, det.texts, np.asarray(gray)
+    )
     regions = [
         r
         for r in det.regions
@@ -237,12 +244,18 @@ def _couplets(
 
 
 def line_crop(gray: np.ndarray, b: Box) -> np.ndarray:
-    """The line with a margin: 0.3 line heights left and right, 0.1 above and below."""
+    """The line with a margin: 0.3 line heights left and right, 0.1 above and below. Where the image ends first
+    (a line touching the edge of a cut-out image), the margin is filled with paper, as the reader saw in training."""
     height, width = gray.shape
     h = max(4.0, b[3] - b[1])
-    x0, x1 = int(max(0, b[0] - 0.3 * h)), int(min(width, b[2] + 0.3 * h))
-    y0, y1 = int(max(0, b[1] - 0.1 * h)), int(min(height, b[3] + 0.1 * h))
-    return gray[y0:y1, x0:x1]
+    want = (round(b[0] - 0.3 * h), round(b[1] - 0.1 * h), round(b[2] + 0.3 * h), round(b[3] + 0.1 * h))
+    x0, y0, x1, y1 = max(0, want[0]), max(0, want[1]), min(width, want[2]), min(height, want[3])
+    crop = gray[y0:y1, x0:x1]
+    pad = (y0 - want[1], want[3] - y1, x0 - want[0], want[2] - x1)  # top, bottom, left, right
+    if crop.size and any(p > 0 for p in pad):
+        paper = int(np.percentile(crop, 90))
+        crop = cv2.copyMakeBorder(crop, *(max(0, p) for p in pad), cv2.BORDER_CONSTANT, value=paper)
+    return crop
 
 
 def _read(models: Models, gray: np.ndarray, boxes: list[Box]) -> tuple[list[str], list[str], set[int]]:
@@ -308,6 +321,55 @@ def _tables_seen_as_pictures(regions: list[Region], boxes: list[Box], texts: lis
         if sum(len(WORD.findall(texts[i] or "")) >= 2 for i in inside) >= TEXT_PICTURE_LINES:
             out.add(id(r))
     return out
+
+
+def _covered_by_text(regions: list[Region], boxes: list[Box], texts: list[str], gray: np.ndarray) -> set[int]:
+    """In an image of a few lines (a paragraph cut out of a page, at most SNIPPET_LINES line heights tall): ids of the
+    picture and ornament regions that are text, TEXT_INK of their ink inside line boxes and most of those lines with
+    words (any script), or TEXT_COVER of their area under such lines. The layout model calls such an image a picture,
+    often with smaller pictures inside it. Pictures too unsure to be kept as an image are left out too, so their lines
+    are not dropped as the text of a picture."""
+    height, width = gray.shape
+    pictures = [r for r in regions if r.label in ("picture", "ornament")]
+    if not boxes or not pictures or height > SNIPPET_LINES * line_height(boxes):
+        return set()  # a page: its logos, icons and stamps can hold a "line" and keep their ink inside it
+    ink = gray <= cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[0]  # <=: 0 on a black-white image
+    in_lines = np.zeros_like(ink)
+    for b in boxes:
+        in_lines[int(max(0, b[1])) : int(np.ceil(b[3])), int(max(0, b[0])) : int(np.ceil(b[2]))] = True
+
+    def share(r: Region) -> float:
+        x0, y0 = int(max(0, r.box[0])), int(max(0, r.box[1]))
+        x1, y1 = int(min(width, np.ceil(r.box[2]))), int(min(height, np.ceil(r.box[3])))
+        total = int(ink[y0:y1, x0:x1].sum())
+        return float((ink[y0:y1, x0:x1] & in_lines[y0:y1, x0:x1]).sum()) / total if total else 0.0
+
+    def cover(r: Region) -> float:  # share of the region's area under line boxes
+        x0, y0 = int(max(0, r.box[0])), int(max(0, r.box[1]))
+        x1, y1 = int(min(width, np.ceil(r.box[2]))), int(min(height, np.ceil(r.box[3])))
+        return float(in_lines[y0:y1, x0:x1].mean()) if y1 > y0 and x1 > x0 else 0.0
+
+    def wordy(r: Region) -> bool:
+        inside = [i for i, b in enumerate(boxes) if contains_center(r.box, b)]
+        n = sum(bool(LETTERS.search(texts[i] or "")) for i in inside)
+        return bool(inside) and n >= TEXT_PICTURE_SHARE * len(inside)
+
+    weak = {id(r) for r in pictures if r.score < ASSET_MIN_SCORE}  # never an image: its lines must not vanish either
+    text = [r for r in pictures if (share(r) >= TEXT_INK or cover(r) >= TEXT_COVER) and wordy(r)]
+    if not text:
+        return weak
+    # a smaller picture or ornament inside one that is text, with its ink in lines, is text too (a number, a mark)
+    return weak | {
+        id(r)
+        for r in pictures
+        if any(r is t for t in text) or (share(r) >= TEXT_INK and any(_inside(r, t) for t in text))
+    }
+
+
+def _inside(a: Region, b: Region) -> bool:
+    return (
+        a.box[0] >= b.box[0] - 2 and a.box[1] >= b.box[1] - 2 and a.box[2] <= b.box[2] + 2 and a.box[3] <= b.box[3] + 2
+    )
 
 
 def _page_numbers(roles: list[Role], texts: list[str]) -> list[Role]:

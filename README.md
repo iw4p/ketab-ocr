@@ -45,14 +45,15 @@ A born-digital PDF keeps its own text layer; the searchable PDF is written only 
 ```python
 from ketab_ocr import KetabOCR
 
-ocr = KetabOCR.from_hub()  # downloads the reader once (v9, default)
+ocr = KetabOCR.from_hub()  # downloads the reader (v9, default) and the line finder once
 print(ocr.read("line.png"))  # a path, a PIL image or a numpy array
 print(ocr.read_many(["line1.png", "line2.png"]))
 ```
 
 The image can be a screenshot, a phone photo or a cut-out from a form: the reader finds the text in it, frames it the
 way it was trained, turns light text on a dark background around, and evens out shading and faint print. An image with
-several lines one above the other is read line by line (lines joined with `"\n"`; `split=False` reads it as one line).
+several lines one above the other is read line by line (lines joined with `"\n"`; `split=False` reads it as one line),
+also when the lines touch: the line finder (`book/lines.onnx`, 4.8 MB) tells them apart.
 `crop=False` reads the image exactly as given.
 
 ```bash

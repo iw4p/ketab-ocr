@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeAlias
@@ -19,6 +19,8 @@ from .bidi import logical_from_visual
 HUB_REPO = "iw4p/ketab-ocr"
 DEFAULT_VERSION = "v9"
 LINE_HEIGHT = 48  # used when a model does not say which line height it reads
+LINE_FINDER = "book/lines.onnx"  # on the Hub, next to the readers
+FINDER_INK = 0.6  # the finder's lines are used only when they hold this much of the ink (it found the lines, not bits)
 MAX_WIDTH = 1600  # longer lines are squeezed to this width
 BATCH_PIXELS = 64 * 1024
 PAD_RIGHT = 16  # blank columns after each line, as the model saw in training
@@ -59,8 +61,15 @@ class KetabOCR:
     >>> ocr.read("line.png")
     """
 
-    def __init__(self, model_path: str | Path, threads: int | None = None):
+    def __init__(self, model_path: str | Path, threads: int | None = None, lines: str | Path | None = None):
+        """``lines``: the line finder (``book/lines.onnx``), used to tell apart lines that touch in an image of several
+        lines; without it lines are told apart by the blank rows between them only."""
         self.session = session(model_path, threads)
+        self.finder = None
+        if lines is not None:
+            from .book.text_lines import TextLineDetector
+
+            self.finder = TextLineDetector(lines, threads=threads)
         meta = self.session.get_modelmeta().custom_metadata_map
         self.alphabet = json.loads(meta["alphabet"])
         self.version = meta.get("version", "unknown")
@@ -72,6 +81,11 @@ class KetabOCR:
         from huggingface_hub import hf_hub_download
 
         hub_config(repo_id)
+        if "lines" not in kwargs:
+            try:
+                kwargs["lines"] = hf_hub_download(repo_id, LINE_FINDER)
+            except Exception:  # offline with an older cache: blank rows only
+                kwargs["lines"] = None
         return cls(hf_hub_download(repo_id, f"models/{version}.onnx"), **kwargs)
 
     def read(self, image: ImageLike, crop: bool = True, split: bool = True) -> str:
@@ -92,7 +106,7 @@ class KetabOCR:
         inputs: list[np.ndarray] = []
         for image in images:
             gray = to_gray(image)
-            crops = line_crops(gray, split) if crop else [gray]
+            crops = line_crops(gray, split, self.finder.detect if self.finder and split else None) if crop else [gray]
             groups.append(range(len(inputs), len(inputs) + len(crops)))
             inputs += [scale_to_height(c, self.line_height) for c in crops]
         lines = self._recognize_lines(inputs)
@@ -257,9 +271,54 @@ def text_bands(ink: np.ndarray) -> list[tuple[int, int]]:
     return [(a, b) for a, b in (full or bands)]
 
 
-def line_crops(gray: np.ndarray, split: bool = True) -> list[np.ndarray]:
+def _ink_in(boxes: list, ink: np.ndarray) -> float:
+    """Share of the ink inside the boxes."""
+    inside = np.zeros_like(ink)
+    for b in boxes:
+        inside[int(max(0, b[1])) : int(np.ceil(b[3])), int(max(0, b[0])) : int(np.ceil(b[2]))] = True
+    total = int(ink.sum())
+    return float((ink & inside).sum()) / total if total else 0.0
+
+
+def finder_rows(boxes: list, ink: np.ndarray) -> list[tuple[int, int]]:
+    """Line boxes -> row ranges [top, bottom): boxes that overlap by half their height are one row; rows less than 0.4
+    of the tallest (specks, marks) are dropped; neighbouring rows are cut halfway between them (the finder's boxes of
+    touching lines overlap) and trimmed to their ink. A cut-off piece of another line at the top or bottom edge is
+    dropped, as in `text_bands`."""
+    h = ink.shape[0]
+    rows: list[list[float]] = []
+    for b in sorted(boxes, key=lambda b: b[1] - b[3]):  # tallest first: specks and marks join the line they sit on
+        for r in rows:
+            if min(r[1], b[3]) - max(r[0], b[1]) >= 0.5 * min(r[1] - r[0], b[3] - b[1]):
+                r[0], r[1] = min(r[0], b[1]), max(r[1], b[3])
+                break
+        else:
+            rows.append([float(b[1]), float(b[3])])
+    if not rows:
+        return []
+    tallest = max(b - a for a, b in rows)
+    rows = [r for r in rows if r[1] - r[0] >= 0.4 * tallest]  # a speck or a mark is not a line
+    rows.sort()
+    rows = [r for r in rows if not ((r[0] <= 1 or r[1] >= h - 1) and r[1] - r[0] < 0.75 * tallest)] or rows
+    cuts = [0] + [round((a[1] + b[0]) / 2) for a, b in zip(rows, rows[1:])] + [h]
+    out = []
+    for (top, bottom), r in zip(zip(cuts, cuts[1:]), rows):
+        margin = 0.15 * (r[1] - r[0])  # dots and marks just outside the finder's box, not a neighbour's cut-off piece
+        top, bottom = max(top, int(r[0] - margin)), min(bottom, int(np.ceil(r[1] + margin)))
+        has = np.flatnonzero(ink[top:bottom].any(axis=1))
+        if len(has):
+            out.append((top + int(has[0]), top + int(has[-1]) + 1))
+    return out
+
+
+def line_crops(
+    gray: np.ndarray, split: bool = True, finder: Callable[[np.ndarray], list] | None = None
+) -> list[np.ndarray]:
     """Cut each text line out of an image the way the training lines were cut (margins of about a fifth of the
-    line height), after `normalize_contrast`. With `split=False` only the tallest line is kept."""
+    line height), after `normalize_contrast`. With `split=False` only the tallest line is kept.
+
+    ``finder`` (image -> line boxes): lines whose ink touches leave no blank row between them; when the finder sees
+    more lines than the blank rows show (and its boxes hold most of the ink), its lines are used."""
     g, read = normalize_contrast(gray), normalize_contrast(gray, gentle=True)
     if min(g.shape) < 4 or int(g.max()) - int(g.min()) < 25:
         return [read]
@@ -272,6 +331,11 @@ def line_crops(gray: np.ndarray, split: bool = True) -> list[np.ndarray]:
         ink = _joined(g <= strict, ink)
     soft = _joined(g <= loose, ink) if THIN else blurred <= loose  # stroke edges and light marks, to widen the box
     bands = text_bands(ink)
+    if finder is not None and split:
+        boxes = finder(g)
+        rows = finder_rows(boxes, ink)
+        if len(rows) > len(bands) and _ink_in(boxes, ink) >= FINDER_INK:
+            bands = rows
     if not bands:
         return [read]
     if not split or len(bands) == 1:
