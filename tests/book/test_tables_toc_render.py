@@ -1,11 +1,11 @@
 import zipfile
 
-from ketab_ocr.book.epub import write_epub
+from ketab_ocr.book.models.tables import table_cells
+from ketab_ocr.book.output.epub import write_epub
+from ketab_ocr.book.output.render import BookRenderer, Heading
+from ketab_ocr.book.output.toc import nav_html, table_of_contents
 from ketab_ocr.book.page import Asset, Line, Page
-from ketab_ocr.book.render import BookRenderer, Heading
 from ketab_ocr.book.roles import Role
-from ketab_ocr.book.tables import table_cells
-from ketab_ocr.book.toc import nav_html, table_of_contents
 
 
 def test_table_cells_rows_and_columns_right_to_left():

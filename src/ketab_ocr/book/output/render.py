@@ -11,10 +11,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from html import escape
 
-from .geometry import contains_center, line_height
-from .page import Asset, Line, Page
-from .roles import OUT_OF_FLOW, Role
-from .rules import columns
+from ..geometry import contains_center, line_height
+from ..layout.rules import columns
+from ..page import Asset, Line, Page
+from ..roles import OUT_OF_FLOW, Role
 
 NOTE_START = re.compile(r"^[\(\[]?[0-9۰-۹٠-٩*]")
 TERM_NOTE = re.compile(r"^[^.:]{1,40}\.\s*[0-9۰-۹٠-٩]{1,3}\s*:")  # "Limoge .۲: ...": a Latin term's note

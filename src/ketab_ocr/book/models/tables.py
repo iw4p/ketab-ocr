@@ -19,7 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .._onnx import session
+from ..._onnx import session
 
 SIZE = 488  # the model's square input
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)

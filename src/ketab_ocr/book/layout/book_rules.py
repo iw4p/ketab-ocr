@@ -8,8 +8,8 @@ from collections import Counter
 from collections.abc import Sequence
 from difflib import SequenceMatcher
 
-from .page import Line, Page
-from .roles import Role
+from ..page import Line, Page
+from ..roles import Role
 
 PERSIAN_LETTER = "[ء-يپچژکگی]"
 NUMBER_LINE = re.compile(r"^[\W_ـ=\-–—]*[0-9۰-۹٠-٩]{1,4}[\W_ـ=\-–—]*$")

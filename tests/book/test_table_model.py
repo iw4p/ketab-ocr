@@ -3,11 +3,11 @@ import zipfile
 
 import numpy as np
 
-from ketab_ocr.book.export import blocks, docx_bytes, grid, markdown
+from ketab_ocr.book.models.tables import Cell, _decode, grid_table
+from ketab_ocr.book.output.export import blocks, docx_bytes, grid, markdown
+from ketab_ocr.book.output.render import BookRenderer
 from ketab_ocr.book.page import Asset, Line, Page
-from ketab_ocr.book.render import BookRenderer
 from ketab_ocr.book.roles import Role
-from ketab_ocr.book.tables import Cell, _decode, grid_table
 
 TOKENS = ["sos", "<tr>", "<td", "</tr>", "</td>", ">", ' colspan="2"', ' rowspan="2"', "<td></td>", "eos"]
 

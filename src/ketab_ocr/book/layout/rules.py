@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .geometry import line_height
-from .roles import Role
+from ..geometry import line_height
+from ..roles import Role
 
 Boxes = Sequence[Sequence[float]]
 HINTED = {Role.HEADING, Role.HEADER, Role.FOOTNOTE, Role.CAPTION, Role.TABLE, Role.FIGURE_TEXT, Role.CODE}
@@ -91,8 +91,7 @@ def split_spread(boxes: Boxes, width: float, height: float) -> tuple[list[int], 
     if gutter is None or best_run < 0.01 * width:
         return None
     right = [i for i, b in enumerate(boxes) if (b[0] + b[2]) / 2 >= gutter]
-    left = [i for i, b in enumerate(boxes) if (b[0] + b[2]) / 2 < gutter]
-    return right, left
+    return right, [i for i, b in enumerate(boxes) if (b[0] + b[2]) / 2 < gutter]
 
 
 def is_verse(pairs: Sequence[tuple[int, int]], texts: Sequence[str]) -> bool | None:
@@ -178,8 +177,7 @@ def _page(
     if not ids:
         return out
     roles, starts = out.roles, out.starts
-    top = min(boxes[i][1] for i in ids)
-    bottom = max(boxes[i][3] for i in ids)
+    top, bottom = min(boxes[i][1] for i in ids), max(boxes[i][3] for i in ids)
     span = max(1.0, bottom - top)
     by_y = sorted(ids, key=lambda i: boxes[i][1])
     gaps = [boxes[b][1] - boxes[a][1] for a, b in zip(by_y, by_y[1:]) if 0 < boxes[b][1] - boxes[a][1] < 3 * hm]
@@ -256,16 +254,14 @@ def _rule_header_and_footnotes(rest, boxes, roles, starts, top, span, step, hm) 
                     len(tail) <= 0.4 * len(rest)
                     and np.median([boxes[i][3] - boxes[i][1] for i in tail]) < 0.88 * body_h
                 ):
-                    for j in tail:
-                        roles[j] = Role.FOOTNOTE
+                    roles.update(dict.fromkeys(tail, Role.FOOTNOTE))
                     starts.add(tail[0])
                 break
 
 
 def _column_roles(col, boxes, roles, starts, step, hm, figures, rules_only: bool) -> None:
     """Headings (rules only: centred and set apart, or clearly taller), body, and paragraph starts in one column."""
-    x0 = np.percentile([boxes[i][0] for i in col], 10)
-    x1 = np.percentile([boxes[i][2] for i in col], 90)
+    x0, x1 = np.percentile([boxes[i][0] for i in col], 10), np.percentile([boxes[i][2] for i in col], 90)
     width = max(1.0, x1 - x0)
     left, right = _text_edges(col, boxes, figures, x0, x1, hm)
     ys = sorted(col, key=lambda i: boxes[i][1])
@@ -289,8 +285,8 @@ def _column_roles(col, boxes, roles, starts, step, hm, figures, rules_only: bool
         if 0.8 * hm < right[i] - boxes[i][2] < 0.5 * width or boxes[p][0] - left[p] > 2.0 * hm:
             starts.add(i)
     if body:
-        k = ys.index(body[0])
         first = body[0]
+        k = ys.index(first)
         if (k and roles.get(ys[k - 1]) == Role.HEADING) or 0.8 * hm < right[first] - boxes[first][2] < 0.5 * width:
             starts.add(first)
 
@@ -298,8 +294,7 @@ def _column_roles(col, boxes, roles, starts, step, hm, figures, rules_only: bool
 def _text_edges(col, boxes, figures, x0, x1, hm) -> tuple[dict[int, float], dict[int, float]]:
     """Left and right text edges for each line of a column: the column's edges, or, for lines running beside a
     picture, the edges of the text beside that picture."""
-    left = dict.fromkeys(col, x0)
-    right = dict.fromkeys(col, x1)
+    left, right = dict.fromkeys(col, x0), dict.fromkeys(col, x1)
     for f in figures:
         beside = [i for i in col if boxes[i][1] < f[3] and boxes[i][3] > f[1]]
         on_left = [i for i in beside if f[2] <= boxes[i][0] + 0.5 * hm]  # picture to the left of the line
@@ -345,9 +340,7 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     flow: list[int] = []
     for col in columns(main, boxes, hm):
         for i in sorted(col, key=lambda i: boxes[i][1]):
-            flow.append(i)
-            if i in left_of:
-                flow.append(left_of[i])
+            flow += [i, left_of[i]] if i in left_of else [i]
     for kind in (Role.TABLE, Role.FIGURE_TEXT):
         block = [i for i in ids if roles[i] == kind]
         if not block:
@@ -357,11 +350,6 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
         at = next((k for k, i in enumerate(flow) if boxes[i][1] > y0 and roles[i] != Role.CAPTION), len(flow))
         flow[at:at] = seq
     header = sorted((i for i in ids if roles[i] == Role.HEADER), key=lambda i: (boxes[i][1], -boxes[i][2]))
-    notes = [  # notes set in two columns are read column by column, right column first
-        i
-        for col in columns([i for i in ids if roles[i] == Role.FOOTNOTE], boxes, hm)
-        for i in sorted(col, key=lambda i: boxes[i][1])
-    ]
-    notes = _by_note_number(notes, texts)
-    numbers = [i for i in ids if roles[i] == Role.PAGE_NUMBER]
-    return header + flow + notes + numbers
+    note_cols = columns([i for i in ids if roles[i] == Role.FOOTNOTE], boxes, hm)  # read column by column, right first
+    notes = _by_note_number([i for col in note_cols for i in sorted(col, key=lambda i: boxes[i][1])], texts)
+    return header + flow + notes + [i for i in ids if roles[i] == Role.PAGE_NUMBER]

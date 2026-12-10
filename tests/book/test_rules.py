@@ -1,4 +1,4 @@
-from ketab_ocr.book import rules
+from ketab_ocr.book.layout import rules
 from ketab_ocr.book.roles import Role
 
 W, H = 1000, 1400

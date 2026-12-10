@@ -16,7 +16,7 @@ import pikepdf
 from pikepdf import Array, Dictionary, Name, Stream
 from PIL import Image
 
-from .page import Page
+from ..page import Page
 
 FONT_KEY = "FGL"
 

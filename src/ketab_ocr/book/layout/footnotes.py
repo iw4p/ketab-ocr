@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from .roles import Role
+from ..roles import Role
 
 MAX_HEIGHT = 0.92  # a footnote line is at most this tall, relative to the body text
 

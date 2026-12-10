@@ -189,6 +189,7 @@ def write_markdown(path: str | Path, chunks: Sequence[str], toc: Sequence[TocEnt
 
 # ---------------------------------------------------------------- Word
 
+XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 W_NS = (
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
@@ -198,6 +199,7 @@ W_NS = (
 )
 FONT = "Times New Roman"  # has Persian letters on Windows and macOS; Word substitutes if a reader prefers another
 LATIN = re.compile(r"[A-Za-z](?:[A-Za-z0-9 .,:;'\"()\-/&%+=?!]*[A-Za-z0-9)%.])?")
+LATIN_SPLIT = re.compile(f"({LATIN.pattern})")
 BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 EMU_PER_PIXEL = 914400 / 200  # crops are rendered at about 200 dpi
 TEXT_WIDTH_EMU = int(6.2 * 914400)  # A4 with 1-inch margins
@@ -216,15 +218,8 @@ def _runs(text: str, rtl: bool = True, props: str = "") -> str:
 
     if not rtl:
         return run(text, False)
-    out, pos = [], 0
-    for m in LATIN.finditer(text):
-        if m.start() > pos:
-            out.append(run(text[pos : m.start()], True))
-        out.append(run(m.group(), False))
-        pos = m.end()
-    if pos < len(text):
-        out.append(run(text[pos:], True))
-    return "".join(out)
+    parts = LATIN_SPLIT.split(text)  # right-to-left, Latin, right-to-left, ...
+    return "".join(run(t, k % 2 == 0) for k, t in enumerate(parts) if t)
 
 
 def _para(text: str, style: str | None = None, rtl: bool = True, extra: str = "") -> str:
@@ -232,12 +227,15 @@ def _para(text: str, style: str | None = None, rtl: bool = True, extra: str = ""
     return f"<w:p>{f'<w:pPr>{ppr}</w:pPr>' if ppr else ''}{_runs(text, rtl)}</w:p>"
 
 
+SPACER = '<w:p><w:pPr><w:spacing w:after="0"/></w:pPr></w:p>'
+
+
 def _cell(content: str, width: int, merge: str = "") -> str:
     return f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>{merge}</w:tcPr>{content}</w:tc>'
 
 
 def _table(
-    rows: list[list[str]], borders: bool, cell_style: str | None, spans: list[list[tuple[int, int]]] | None = None
+    rows: list[list[str]], borders: bool, cell_style: str, spans: list[list[tuple[int, int]]] | None = None
 ) -> str:
     """A right-to-left table; ``spans``: (rowspan, colspan) of each cell, for merged cells (gridSpan / vMerge)."""
     full = grid(rows, spans or [])
@@ -307,7 +305,7 @@ def _heading_style(level: int, size: int) -> str:
 
 
 STYLES = (
-    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W_NS}>'
+    f"{XML}<w:styles {W_NS}>"
     "<w:docDefaults><w:rPrDefault><w:rPr>"
     f'<w:rFonts w:ascii="{FONT}" w:hAnsi="{FONT}" w:cs="{FONT}" w:eastAsia="{FONT}"/>'
     '<w:sz w:val="24"/><w:szCs w:val="28"/><w:lang w:val="en-US" w:bidi="fa-IR"/>'
@@ -342,12 +340,7 @@ STYLES = (
 )
 
 
-def docx_bytes(
-    items: Sequence[Block],
-    levels: dict[str, int],
-    title: str,
-    asset_dir: str | Path,
-) -> bytes:
+def docx_bytes(items: Sequence[Block], levels: dict[str, int], title: str, asset_dir: str | Path) -> bytes:
     """``asset_dir``: the folder holding ``assets/<file>`` as referenced by figures and ornaments."""
     body: list[str] = [_para(title, "Title")] if title else []
     media: dict[str, tuple[str, bytes]] = {}  # src -> (relationship id, PNG bytes)
@@ -357,7 +350,7 @@ def docx_bytes(
     def close_verses() -> None:
         if verses:
             body.append(_table(verses, borders=False, cell_style="Verse"))
-            body.append(_para("", extra='<w:spacing w:after="0"/>'))  # Word needs a paragraph between tables
+            body.append(SPACER)  # Word needs a paragraph between tables
             verses.clear()
 
     def image(src: str) -> str | None:
@@ -388,7 +381,7 @@ def docx_bytes(
             if b.caption:
                 body.append(_para(b.caption, "Caption"))
             body.append(_table(b.rows, borders=True, cell_style="TableText", spans=b.spans))
-            body.append(_para("", extra='<w:spacing w:after="0"/>'))
+            body.append(SPACER)
         elif b.kind in ("figure", "ornament"):
             rel = image(b.src)
             if rel is None:
@@ -405,12 +398,7 @@ def docx_bytes(
         'w:header="708" w:footer="708" w:gutter="0"/>'
         "<w:bidi/></w:sectPr>"
     )
-    document = (
-        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W_NS}><w:body>'
-        + "".join(body)
-        + section
-        + "</w:body></w:document>"
-    )
+    document = f"{XML}<w:document {W_NS}><w:body>" + "".join(body) + section + "</w:body></w:document>"
     rels = "".join(
         f'<Relationship Id="{rel}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
         f'Target="media/image{k}.png"/>'
@@ -419,8 +407,7 @@ def docx_bytes(
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     files = {
         "[Content_Types].xml": (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            XML + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
             '<Override PartName="/word/document.xml" '
@@ -431,24 +418,22 @@ def docx_bytes(
             'ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>'
         ),
         "_rels/.rels": (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            XML + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
             'officeDocument" Target="word/document.xml"/>'
             '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/'
             'core-properties" Target="docProps/core.xml"/></Relationships>'
         ),
         "docProps/core.xml": (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            XML
+            + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
             'xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" '
             'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
             f"<dc:title>{_x(title)}</dc:title><dc:language>fa-IR</dc:language><dc:creator>Ketab OCR</dc:creator>"
             f'<dcterms:modified xsi:type="dcterms:W3CDTF">{modified}</dcterms:modified></cp:coreProperties>'
         ),
         "word/_rels/document.xml.rels": (
-            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            XML + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/'
             f'styles" Target="styles.xml"/>{rels}</Relationships>'
         ),

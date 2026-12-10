@@ -1,4 +1,4 @@
-from ketab_ocr.book.book_rules import fix_book, mark_credits, mark_running_headers, mark_section_numbers
+from ketab_ocr.book.layout.book_rules import fix_book, mark_credits, mark_running_headers, mark_section_numbers
 from ketab_ocr.book.page import Line, Page
 from ketab_ocr.book.roles import Role
 

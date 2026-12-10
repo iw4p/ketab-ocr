@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .._onnx import session
+from ..._onnx import session
 
 PERSIAN_LETTER = "[ء-يپچژکگی]"
 LINE_HEIGHT = 48

@@ -67,7 +67,7 @@ class KetabOCR:
         self.session = session(model_path, threads)
         self.finder = None
         if lines is not None:
-            from .book.text_lines import TextLineDetector
+            from .book.models.text_lines import TextLineDetector
 
             self.finder = TextLineDetector(lines, threads=threads)
         meta = self.session.get_modelmeta().custom_metadata_map

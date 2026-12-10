@@ -14,10 +14,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .._onnx import session
-from .geometry import area, contains_center, line_height
+from ..._onnx import session
+from ..geometry import area, contains_center, line_height
+from ..layout.rules import Layout
 from .layout_detector import Region
-from .rules import Layout
 
 ROLES = ["body", "heading", "header", "pagenum", "footnote", "poetry", "caption", "table", "figure_text", "other"]
 REGIONS = [

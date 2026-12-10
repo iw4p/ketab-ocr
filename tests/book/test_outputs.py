@@ -9,11 +9,11 @@ import pypdfium2 as pdfium
 from PIL import Image, ImageDraw
 
 from ketab_ocr.book.convert import build_outputs
-from ketab_ocr.book.export import blocks, markdown
+from ketab_ocr.book.output.export import blocks, markdown
+from ketab_ocr.book.output.render import BookRenderer
+from ketab_ocr.book.output.searchable_pdf import write_searchable_pdf
 from ketab_ocr.book.page import Asset, Line, Page, Source
-from ketab_ocr.book.render import BookRenderer
 from ketab_ocr.book.roles import Role
-from ketab_ocr.book.searchable_pdf import write_searchable_pdf
 from ketab_ocr.book.source import colour_or_gray
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"

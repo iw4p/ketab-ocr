@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .._onnx import session
-from .geometry import Box
+from ..._onnx import session
+from ..geometry import Box
 
 
 @dataclass(frozen=True)

@@ -1,10 +1,10 @@
 import numpy as np
 
-from ketab_ocr.book.english import looks_english
-from ketab_ocr.book.layout_detector import regions_from_outputs
+from ketab_ocr.book.models.english import looks_english
+from ketab_ocr.book.models.layout_detector import regions_from_outputs
+from ketab_ocr.book.models.text_lines import boxes_from_map, preprocess
 from ketab_ocr.book.page import Page
 from ketab_ocr.book.source import parse_page_range
-from ketab_ocr.book.text_lines import boxes_from_map, preprocess
 
 
 def test_line_map_to_boxes_scales_back_to_the_page():
@@ -67,7 +67,7 @@ def test_page_json_round_trip():
 def test_a_separator_rule_only_governs_its_own_page():
     import numpy as np
 
-    from ketab_ocr.book.footnotes import apply_separator_rule
+    from ketab_ocr.book.layout.footnotes import apply_separator_rule
     from ketab_ocr.book.roles import Role
 
     gray = np.full((1400, 2000), 255, np.uint8)

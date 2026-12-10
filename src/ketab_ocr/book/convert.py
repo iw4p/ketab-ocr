@@ -10,20 +10,20 @@ from html import escape
 from pathlib import Path
 
 from ..ocr import DEFAULT_VERSION, HUB_REPO, KetabOCR, hub_config
-from .analyze import Models, analyze_page
-from .book_rules import fix_book
-from .couplets import CoupletModel
-from .english import EnglishReader
-from .epub import write_epub
-from .export import write_docx, write_markdown
-from .layout_detector import LayoutDetector
+from .layout.analyze import Models, analyze_page
+from .layout.book_rules import fix_book
+from .models.couplets import CoupletModel
+from .models.english import EnglishReader
+from .models.layout_detector import LayoutDetector
+from .models.tables import TableModel
+from .models.text_lines import TextLineDetector
+from .output.epub import write_epub
+from .output.export import write_docx, write_markdown
+from .output.render import CSS, BookRenderer
+from .output.searchable_pdf import write_searchable_pdf
+from .output.toc import table_of_contents
 from .page import Page
-from .render import CSS, BookRenderer
-from .searchable_pdf import write_searchable_pdf
 from .source import iter_pages
-from .tables import TableModel
-from .text_lines import TextLineDetector
-from .toc import table_of_contents
 
 log = logging.getLogger(__name__)
 BOOK_MODELS = {
