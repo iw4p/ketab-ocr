@@ -81,3 +81,72 @@ def test_small_images_are_enlarged_with_a_margin_for_the_finder():
     seen.clear()
     Fake().detect(np.full((400, 300), 255, np.uint8))
     assert seen == [(400, 300)]  # a page is left as it is
+
+
+def test_couplet_found_by_model_reads_right_half_first():
+    from ketab_ocr.book.analyze import _pairs_in_order
+
+    # the rules ordered the halves as two lines, the left half (5) first; the model paired them as (6, 5)
+    assert _pairs_in_order([1, 2, 5, 6, 7], [(6, 5)]) == [1, 2, 6, 5, 7]
+    assert _pairs_in_order([1, 6, 2, 5, 7], [(6, 5)]) == [1, 6, 5, 2, 7]  # the left half joins its right half
+    assert _pairs_in_order([3, 4], [(3, 4)]) == [3, 4]  # already right
+
+
+def test_side_by_side_boxes_cut_at_the_gap():
+    from ketab_ocr.book.analyze import _part_overlaps
+
+    page = np.full((60, 400), 255, np.uint8)
+    page[20:40, 20:170] = 0  # left half's ink ends at 170
+    page[20:40, 200:380] = 0  # right half's ink starts at 200
+    left, right = (10.0, 15.0, 215.0, 45.0), (195.0, 15.0, 390.0, 45.0)  # the left box reaches into the right half
+    new_left, new_right = _part_overlaps([left, right], page)
+    assert new_left[2] == 195 and new_right[0] == 195  # left gives up what lies inside right
+    page[20:40, 170:200] = 0  # ink touching: left as found
+    assert _part_overlaps([left, right], page) == [left, right]
+
+
+def _couplet_page(extra=()):
+    rows = []
+    for k in range(6):  # six couplets: right half 600-1000, left half 100-500, gutter 500-600
+        y = 100 + 60 * k
+        rows += [(600.0, y, 1000.0, y + 40.0), (100.0, y, 500.0, y + 40.0)]
+    return rows + list(extra)
+
+
+def test_gutter_found_on_couplets_only():
+    from ketab_ocr.book.analyze import _gutter
+
+    g = _gutter(_couplet_page())
+    assert g is not None and g[0] >= 500 and g[1] <= 600 and len(g[2]) == 6
+    prose = [(100.0, 100 + 60 * k, 1000.0, 140.0 + 60 * k) for k in range(12)]
+    assert _gutter(prose) is None
+
+
+def test_widely_spaced_half_line_joined_and_gutter_speck_dropped():
+    from ketab_ocr.book.analyze import _verse_rows
+
+    pieces = [(860.0, 460, 1000.0, 500), (700.0, 460, 820.0, 500), (600.0, 460, 660.0, 500), (100.0, 460, 500.0, 500)]
+    speck = (540.0, 105, 560.0, 130)
+    page = _couplet_page([*pieces, speck])
+    rhyme = ["سخن گفت شاه", "بیامد به راه"] * 6 + ["پاره", "پاره", "پاره", "سپاه", "۰"]
+    out = _verse_rows(page, rhyme)
+    assert (600.0, 460, 1000.0, 500) in out  # the three pieces of the right half are one box
+    assert (100.0, 460, 500.0, 500) in out  # the left half is not joined across the gutter
+    assert speck not in out
+    assert _verse_rows(_couplet_page(), rhyme[:12]) == _couplet_page()  # nothing to join: as found
+    prose = [
+        "و این سخن را گفت",
+        "که در آن روزگار",
+        "مردم شهر به",
+        "دیدار او رفتند و",
+        "آنچه دیده بودند",
+        "را",
+        "برای دیگران",
+        "بازگو کردند تا",
+        "همه از آن",
+        "آگاه شوند و",
+        "کسی بی‌خبر",
+        "نماند",
+    ]
+    prose += ["پاره", "پاره", "پاره", "سپاه", "۰"]
+    assert _verse_rows(page, prose) == page  # no rhyme (a table, prose columns): as found

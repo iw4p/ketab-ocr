@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -66,6 +67,12 @@ TEXT_PICTURE_SHARE = 0.6
 SNIPPET_LINES = 8  # an image at most this many line heights tall is a snippet, not a page
 TEXT_COVER = 0.5  # ...or with line boxes over this much of its area (a line on a photo or a textured background)
 TEXT_INK = 0.85  # a "picture" with this much of its ink in lines of words is text (a cut-out paragraph)
+WIDE_HALF = 4  # _part_overlaps: a couplet half is at least this many line heights wide...
+HALF_GAP = 0.5  # ...and the halves are this many line heights apart (a word gap is about 0.3)
+GUTTER_ROWS = 4  # _gutter: a page of couplets has at least this many rows with both halves...
+GUTTER_CROSS = 0.1  # ...and at most this share of its lines crossing the band between them
+COUPLET_SHARE = 0.5  # _gutter: ...and couplets make up at least this share of the page's lines
+JOIN_GAP = 2.5  # _verse_rows: pieces of a half-line at most this many line heights apart are one line
 WHOLE_PAGE = 0.85  # a text picture covering this much of the page is the page itself
 WORD = re.compile(r"[\u0621-\u064a\u0671-\u06d3\u06fa-\u06fc]{2,}")
 LETTERS = re.compile(r"[^\W\d_]{2,}")  # a word of two letters or more, any script
@@ -115,10 +122,139 @@ def analyze_page(models: Models, name: str, image: Image.Image, source: Source |
 
 def detect(models: Models, gray: Image.Image) -> Detections:
     pixels = np.asarray(gray)
-    boxes = models.lines.detect(pixels)
+    boxes = _part_overlaps(models.lines.detect(pixels), pixels)
     regions = models.layout.detect(gray.convert("RGB"))
     texts, visuals, english = _read(models, pixels, boxes)
+    joined = _verse_rows(boxes, texts)
+    if joined != boxes:  # a page of couplets with half-lines in pieces: read the joined lines
+        boxes = joined
+        texts, visuals, english = _read(models, pixels, boxes)
     return Detections(boxes, texts, visuals, english, regions)
+
+
+def _part_overlaps(boxes: list[Box], gray: np.ndarray) -> list[Box]:
+    """Two wide boxes side by side on one row (the halves of a couplet) that overlap a little are cut apart at the
+    blank gap between them. The line finder sometimes stretches one half into the other, and the reader then reads
+    the other half's last letters too ('اه' of 'راه'). Only the couplet shape counts: both boxes at least
+    WIDE_HALF line heights wide and of about the same height, a gap of at least HALF_GAP line heights, and only ink
+    that lies inside the other box is cut off. Small pieces, code and touching ink stay as found."""
+    if len(boxes) < 2:
+        return boxes
+    ink = gray <= _otsu(gray)
+    out = [list(b) for b in boxes]
+    for i, a in enumerate(out):
+        for b in out[i + 1 :]:
+            left, right = (a, b) if a[0] <= b[0] else (b, a)
+            hl, hr = left[3] - left[1], right[3] - right[1]
+            h = min(hl, hr)
+            if h <= 0 or h < 0.75 * max(hl, hr) or min(left[2] - left[0], right[2] - right[0]) < WIDE_HALF * h:
+                continue
+            y0, y1 = int(max(left[1], right[1])), int(min(left[3], right[3]))
+            if y1 - y0 < 0.5 * h or left[2] <= right[0] or left[2] - right[0] > h:
+                continue
+            x0, x1 = int(max(left[0], right[0] - 3 * h)), int(min(right[2], left[2] + 3 * h))
+            gap = _widest_blank(ink[y0:y1, x0:x1].any(axis=0))
+            if gap is None or gap[1] - gap[0] < HALF_GAP * h:
+                continue
+            g0, g1 = x0 + gap[0], x0 + gap[1]
+            if g0 > right[0] or g1 < left[2] - h:  # the gap is not where the two boxes meet
+                continue
+            left[2] = min(left[2], float(max(g0 + 1, right[0])))  # what left cedes lies inside right
+            right[0] = max(right[0], float(min(g1 - 1, left[2])))  # and the other way round
+    return [tuple(b) for b in out]  # type: ignore[misc]
+
+
+def _verse_rows(boxes: list[Box], texts: list[str]) -> list[Box]:
+    """On a page of couplets (a gutter, see _gutter, with rows that rhyme across it), the pieces of one half-line are
+    joined into one box, and specks inside the gutter are dropped. Some editions space the words of a half-line so
+    widely that the line finder boxes each word or two on its own; read apart, the pieces come out in the wrong
+    order. A speck between the halves (a mark, a stray dot) was read as a line of its own ('،'). Pages without a
+    gutter or rhyme (tables, prose columns) stay as found."""
+    gutter = _gutter(boxes)
+    if gutter is None or rules.is_verse(gutter[2], texts) is not True:
+        return boxes
+    g0, g1, _ = gutter
+    h = line_height(boxes)
+
+    def in_gutter(b: Box) -> bool:
+        return g0 <= (b[0] + b[2]) / 2 <= g1 and b[2] - b[0] < 1.5 * h
+
+    def side(b: Sequence[float]) -> str | None:  # the right or left half, None for a line across the whole gutter
+        return "right" if b[0] >= g0 else "left" if b[2] <= g1 else None
+
+    kept = [b for b in boxes if not in_gutter(b)]
+    out: list[list[float]] = []
+    for b in sorted(kept, key=lambda b: -b[2]):  # right to left
+        for o in out:
+            same_row = min(o[3], b[3]) - max(o[1], b[1]) >= 0.5 * min(o[3] - o[1], b[3] - b[1])
+            same_side = side(b) is not None and side(b) == side(o)
+            near = o[0] - b[2] <= JOIN_GAP * h
+            alike = 0.6 <= (b[3] - b[1]) / max(1.0, o[3] - o[1]) <= 1.6
+            if same_row and same_side and near and alike:
+                o[0], o[1], o[3] = min(o[0], b[0]), min(o[1], b[1]), max(o[3], b[3])
+                break
+        else:
+            out.append(list(b))
+    joined = [tuple(b) for b in out]  # type: ignore[misc]
+    if len(joined) == len(boxes):
+        return boxes
+    return sorted(joined, key=lambda b: (b[1], -b[2]))  # type: ignore[return-value]
+
+
+def _gutter(boxes: list[Box]) -> tuple[float, float, list[tuple[int, int]]] | None:
+    """(x0, x1, rows) of the blank band between the halves of couplets: at least GUTTER_ROWS rows with a wide box
+    (WIDE_HALF line heights, not a table cell) ending right of it and another starting left of it (rows: their
+    (right, left) ids), couplets making up COUPLET_SHARE of the lines, and hardly any box crossing the band.
+    None when the page has no such band."""
+    h = line_height(boxes)
+    lines = [b for b in boxes if 0.6 * h <= b[3] - b[1] <= 1.8 * h and b[2] - b[0] >= h]
+    if len(lines) < 2 * GUTTER_ROWS:
+        return None
+    lo, hi = min(b[0] for b in lines), max(b[2] for b in lines)
+    span = hi - lo
+    xs = np.arange(int(lo + 0.3 * span), int(lo + 0.7 * span))
+    if not len(xs):
+        return None
+    cover = np.array([sum(b[0] <= x <= b[2] for b in lines) for x in xs])
+    blank = cover <= GUTTER_CROSS * len(lines)
+    run = _widest_blank(~blank)
+    if run is None or run[1] - run[0] < 0.3 * h:
+        return None
+    g0, g1 = float(xs[run[0]]), float(xs[run[1] - 1])
+    pairs = []
+    for i, b in enumerate(boxes):
+        if b not in lines or b[0] < g1:
+            continue
+        left = [  # a right half: the left half on its row
+            k
+            for k, c in enumerate(boxes)
+            if c in lines and c[2] <= g0 and min(b[3], c[3]) - max(b[1], c[1]) >= 0.5 * min(b[3] - b[1], c[3] - c[1])
+        ]
+        if left:
+            k = max(left, key=lambda k: boxes[k][2])
+            if min(b[2] - b[0], boxes[k][2] - boxes[k][0]) >= WIDE_HALF * h:  # halves, not table cells
+                pairs.append((i, k))
+    if len(pairs) < GUTTER_ROWS or 2 * len(pairs) < COUPLET_SHARE * len(lines):
+        return None
+    return g0, g1, pairs
+
+
+def _otsu(gray: np.ndarray) -> float:
+    t, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return float(t)
+
+
+def _widest_blank(cols: np.ndarray) -> tuple[int, int] | None:
+    """(start, end) of the longest run of False in cols, None when there is none."""
+    best, start = None, None
+    for k, v in enumerate([*cols.tolist(), True]):
+        if not v and start is None:
+            start = k
+        elif v and start is not None:
+            if best is None or k - start > best[1] - best[0]:
+                best = (start, k)
+            start = None
+    return best
 
 
 def build_page(
@@ -200,7 +336,29 @@ def structure(
     pairs = _couplets(couplets.pairs(boxes, texts, width, height, regions, base), roles, base, texts)
     for a, b in pairs:
         roles[a] = roles[b] = Role.POETRY
-    return PageStructure(roles=roles, order=base.order, starts=set(base.starts), pairs=pairs, entries=base.entries)
+    order = _pairs_in_order(base.order, [(a, b) for a, b in pairs if _rtl(texts[a]) and _rtl(texts[b])])
+    return PageStructure(roles=roles, order=order, starts=set(base.starts), pairs=pairs, entries=base.entries)
+
+
+def _rtl(text: str | None) -> bool:
+    """More Persian or Arabic letters than Latin ones: a line read right to left."""
+    t = text or ""
+    return len(re.findall(r"[\u0600-\u06FF]", t)) > len(re.findall(r"[A-Za-z]", t))
+
+
+def _pairs_in_order(order: list[int], pairs: list[tuple[int, int]]) -> list[int]:
+    """The reading order with each couplet as right half then left half, where the first of the two stood. The order
+    comes from the geometric rules, which may have missed a couplet the model found (a mark between the halves, a
+    left half set a little higher): those halves were ordered as two separate lines, the left one possibly first.
+    Only right-to-left pairs are passed in: Latin side-by-side lines (answer options) keep the rules' order."""
+    out = list(order)
+    for right, left in pairs:
+        if right not in out or left not in out:
+            continue
+        at = min(out.index(right), out.index(left))
+        out = [i for i in out if i not in (right, left)]
+        out[at:at] = [right, left]
+    return out
 
 
 def _extend_code(roles: list[Role], boxes: list[Box], texts: list[str]) -> None:
