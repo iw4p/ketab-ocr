@@ -4,6 +4,7 @@
 [![Downloads](https://static.pepy.tech/badge/ketab-ocr)](https://pepy.tech/project/ketab-ocr)
 [![Monthly downloads](https://img.shields.io/pypi/dm/ketab-ocr)](https://pypistats.org/packages/ketab-ocr)
 [![Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97-models-yellow)](https://huggingface.co/iw4p/ketab-ocr)
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20my%20work-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nimaakbarzadeh)
 
 **Models and benchmarks:** [huggingface.co/iw4p/ketab-ocr](https://huggingface.co/iw4p/ketab-ocr) · **Package:** [pypi.org/project/ketab-ocr](https://pypi.org/project/ketab-ocr/)
 
