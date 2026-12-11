@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from ..geometry import Box, contains_center, iou, line_height
+from ..geometry import Box, area, contains_center, iou, line_height
 from ..models.layout_detector import Region
 from ..models.tables import TableModel, grid_table, table_cells
 from ..page import Asset, Line
@@ -31,8 +31,10 @@ WORD = re.compile(r"[\u0621-\u064a\u0671-\u06d3\u06fa-\u06fc]{2,}")
 LETTERS = re.compile(r"[^\W\d_]{2,}")  # a word of two letters or more, any script
 
 
-def text_pictures(regions: list[Region], boxes: list[Box], texts: list[str]) -> set[int]:
-    """ids of the picture regions that are made of text lines (see TEXT_PICTURE_LINES)."""
+def text_pictures(regions: list[Region], boxes: list[Box], texts: list[str], page_area: float = 0.0) -> set[int]:
+    """ids of the picture regions that are made of text lines (see TEXT_PICTURE_LINES). A picture covering the whole
+    image (WHOLE_PAGE of ``page_area``: a screenshot crop the detector took for a picture) needs only one line with a
+    Persian/Arabic word, as long as such lines are most of its lines."""
     out = set()
     for r in regions:
         if r.label != "picture" or r.score < ASSET_MIN_SCORE:
@@ -41,6 +43,10 @@ def text_pictures(regions: list[Region], boxes: list[Box], texts: list[str]) -> 
         wordy = sum(len(WORD.findall(texts[i] or "")) >= 2 for i in inside)
         if wordy >= TEXT_PICTURE_LINES and wordy >= TEXT_PICTURE_SHARE * len(inside):
             out.add(id(r))
+        elif page_area and area(r.box) >= WHOLE_PAGE * page_area:
+            worded = sum(bool(WORD.search(texts[i] or "")) for i in inside)
+            if worded and worded >= TEXT_PICTURE_SHARE * len(inside):
+                out.add(id(r))
     return out
 
 

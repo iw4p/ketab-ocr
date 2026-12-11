@@ -29,6 +29,7 @@ from ..roles import Role
 from . import rules
 from .assets import (
     ASSET_MIN_SCORE,
+    SNIPPET_LINES,
     WHOLE_PAGE,
     asset_crop_box,
     covered_by_text,
@@ -39,6 +40,7 @@ from .assets import (
 )
 from .footnotes import apply_separator_rule
 
+FEW_LINES = 2  # images of this many lines or fewer skip the book rules (see _few_lines)
 FIGURE_LABELS = {"picture"}  # regions text runs beside
 CODE_LINE = re.compile(r"^[\x20-\x7e“”’‘]*[=()\[\]{}:;#\"'][\x20-\x7e“”’‘]*$")  # ASCII with a code symbol
 STATEMENT = re.compile(  # unmistakable program statements: assignment, import, definition, return, C-style end
@@ -94,7 +96,7 @@ def build_page(
 ) -> AnalyzedPage:
     """Layout, assets and captions from the detections."""
     width, height = gray.size
-    texty = text_pictures(det.regions, det.boxes, det.texts)
+    texty = text_pictures(det.regions, det.boxes, det.texts, width * height)
     tabular = tables_seen_as_pictures(det.regions, det.boxes, det.texts) | covered_by_text(
         det.regions, det.boxes, det.texts, np.asarray(gray)
     )
@@ -103,8 +105,13 @@ def build_page(
         for r in det.regions
         if not (id(r) in texty and area(r.box) >= WHOLE_PAGE * width * height) and id(r) not in tabular
     ]
-    layout = structure(det.boxes, det.texts, regions, np.asarray(gray), couplets)
-    roles = _page_numbers(layout.roles, det.texts)
+    if _few_lines(det.boxes, height):  # a crop of one or two lines: no book rules, no assets, just the lines
+        regions = []
+        layout = _plain(det.boxes)
+        roles = layout.roles
+    else:
+        layout = structure(det.boxes, det.texts, regions, np.asarray(gray), couplets)
+        roles = _page_numbers(layout.roles, det.texts)
     lines = [
         Line(
             box=tuple(round(v) for v in b),  # type: ignore[arg-type]
@@ -165,6 +172,25 @@ def structure(
         roles[a] = roles[b] = Role.POETRY
     order = _pairs_in_order(base.order, [(a, b) for a, b in pairs if _rtl(texts[a]) and _rtl(texts[b])])
     return PageStructure(roles=roles, order=order, starts=set(base.starts), pairs=pairs, entries=base.entries)
+
+
+def _few_lines(boxes: list[Box], height: int) -> bool:
+    """An image of at most FEW_LINES lines stacked one above the other (a screenshot crop, a button, a lone number), no
+    taller than SNIPPET_LINES line heights. Book rules (page numbers, list marks, blocks, pictures) misread such crops:
+    a lone '38' became a page number, a numbered item lost its number. Two lines side by side (a couplet) are not."""
+    if not boxes or len(boxes) > FEW_LINES or height > SNIPPET_LINES * line_height(boxes):
+        return False
+    if len(boxes) == 2:
+        (a, b) = sorted(boxes, key=lambda x: x[1])
+        if b[1] < a[3] - 0.3 * (a[3] - a[1]):  # they overlap in height: side by side
+            return False
+    return True
+
+
+def _plain(boxes: list[Box]) -> PageStructure:
+    """Lines top to bottom, all body text, one paragraph."""
+    order = sorted(range(len(boxes)), key=lambda i: boxes[i][1])
+    return PageStructure(roles=[Role.BODY] * len(boxes), order=order, starts={order[0]}, pairs=[], entries=[])
 
 
 def _rtl(text: str | None) -> bool:

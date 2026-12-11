@@ -48,7 +48,7 @@ A born-digital PDF keeps its own text layer; the searchable PDF is written only 
 ```python
 from ketab_ocr import KetabOCR
 
-ocr = KetabOCR.from_hub()  # downloads the reader (v9, default) and the line finder once
+ocr = KetabOCR.from_hub()  # downloads the reader (v10, default) and the line finder once
 print(ocr.read("line.png"))  # a path, a PIL image or a numpy array
 print(ocr.read_many(["line1.png", "line2.png"]))
 ```
@@ -73,7 +73,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | Arshasb | IDPL-PFOD | scanned books¹ | OpenITI, checked against the page² |
 |---|---|---|---|---|
-| **Ketab OCR** | **0.08** (v3) · 0.09 (v9) | **3.65** | **0.65** (v7) · 0.68 (v9) | **3.98** (v8) · 4.30 (v9) |
+| **Ketab OCR** | **0.08** (v3) · 0.10 (v10) | **3.39** | **0.65** (v7) · 0.67 (v10) | **3.98** (v8) · 4.10 (v10) |
 | ParisaOCR | 0.48 | 5.47 | – | 5.27 |
 | Microscopy | 0.38 | 5.26 | 1.88 | 6.07 |
 | Surya 2 | – | – | – | 6.15 |
@@ -83,7 +83,7 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 
 | | scanned books¹ | whole pages³ | OpenITI, checked against the page² |
 |---|---|---|---|
-| **Ketab OCR** (5.6 M, CPU) | **0.68** | **7.0** | **4.30** |
+| **Ketab OCR** (5.6 M, CPU) | **0.67** | **7.0** | **4.10** |
 | Qwen3-VL Persian OCR | 1.91 | – | 4.78 |
 | PaddleOCR-VL 1.6 | – | 20.7 | – |
 
@@ -91,8 +91,10 @@ source of truth (see [why](#why-the-printed-page)). Full tables and how each tes
 ² 39 classical lines hand-checked against the image: 31 of the 39 official labels differ from the page.
 ³ Page error on 39 scanned pages: reading plus reading order, against the book's EPUB text.
 
-The new default reader is `v9`, much better than `v8` at small print (12-pixel text: 9.0% error instead of 12.4%);
-the scores above are `v9` unless a version is named. EasyOCR and PaddleOCR v5 were
+The new default reader is `v10`, same size and speed as `v9`. On held-out lines in fonts it never saw, it makes fewer
+errors on browser text (2.0% instead of 3.1%), small screen text (2.4% instead of 4.1%), thin web fonts (2.1% instead
+of 4.5%) and phone photos (1.5% instead of 2.4%). In tightly printed vowelled verse it sometimes joins two words where
+the printed gap is very narrow. The scores above are `v10` unless a version is named. EasyOCR and PaddleOCR v5 were
 also tested on OpenITI; both are far behind (12–14% against the official labels, see the model page).
 
 ## How it works
@@ -155,7 +157,7 @@ pip install -r train/requirements.txt
 python train/finetune.py --data my_lines --out my-model.onnx
 ```
 
-`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v9`, keeps the
+`my_lines/labels.tsv` lists one image per line: `<file name><TAB><text>`. The script starts from `v10`, keeps the
 best epoch and writes `my-model.onnx` for the library.
 
 ## Development

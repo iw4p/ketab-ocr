@@ -17,7 +17,7 @@ from ._onnx import session
 from .bidi import logical_from_visual
 
 HUB_REPO = "iw4p/ketab-ocr"
-DEFAULT_VERSION = "v9"
+DEFAULT_VERSION = "v10"
 LINE_HEIGHT = 48  # used when a model does not say which line height it reads
 LINE_FINDER = "book/lines.onnx"  # on the Hub, next to the readers
 FINDER_INK = 0.6  # the finder's lines are used only when they hold this much of the ink (it found the lines, not bits)
@@ -77,7 +77,7 @@ class KetabOCR:
 
     @classmethod
     def from_hub(cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, **kwargs) -> KetabOCR:
-        """Load a model version (e.g. "v9", "v3") from the Hugging Face Hub."""
+        """Load a model version (e.g. "v10", "v3") from the Hugging Face Hub."""
         from huggingface_hub import hf_hub_download
 
         hub_config(repo_id)
