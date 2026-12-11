@@ -22,6 +22,8 @@ single text lines.
 pip install ketab-ocr
 ```
 
+Python 3.10–3.14 (3.15 waits for an `onnxruntime` build).
+
 ## Books
 
 ```bash
