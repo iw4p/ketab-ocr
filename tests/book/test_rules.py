@@ -78,6 +78,58 @@ def test_couplet_rows_become_poetry_pairs_right_half_first():
     assert all(out.roles[i] == Role.POETRY for i in range(8))
 
 
+def test_halves_on_one_row_read_right_first_even_when_not_verse():
+    # a couplet between prose lines, not enough rows to call it verse, its left half printed a pixel higher
+    boxes = [(100, 100, 900, 124), (550, 151, 850, 175), (150, 150, 450, 174), (100, 200, 900, 224)]
+    texts = ["سطر اول نثر", "نیمهٔ راست", "نیمهٔ چپ", "سطر بعد"]
+    out = rules.layout(boxes, texts, W, H, hints={})
+    assert out.pairs == []
+    assert out.order == [0, 1, 2, 3]
+
+
+def test_two_columns_under_a_spanning_line_read_column_by_column():
+    # prose in two columns under a line that spans both (so one column to columns()): the right column top to bottom,
+    # then the left one, not the two columns line by line
+    boxes = [(100, 100, 900, 124)]
+    for k in range(7):
+        y = 150 + 50 * k
+        boxes += [(550, y + 1, 900, y + 25), (100, y, 450, y + 24)]
+    words = [
+        "این کتاب",
+        "در سال",
+        "چاپ شد و",
+        "به دست",
+        "خوانندگان",
+        "رسید که",
+        "و بعد",
+        "از آن",
+        "نیز",
+        "بارها",
+        "دوباره",
+        "به چاپ",
+        "رسید تا",
+        "امروز",
+    ]
+    texts = ["عنوان سرتاسری", *words]
+    out = rules.layout(boxes, texts, W, H, hints={})
+    assert out.order == [0, *range(1, 15, 2), *range(2, 15, 2)]
+
+
+def test_left_to_right_halves_keep_their_order():
+    # a code line in two boxes (code left, comment right) and an English row: read left to right, not swapped
+    boxes = [(100, 100, 900, 124), (100, 150, 400, 174), (600, 151, 900, 175), (100, 200, 900, 224)]
+    texts = ["سطر اول نثر", "x = load(path)", "# cached", "سطر بعد"]
+    out = rules.layout(boxes, texts, W, H, hints={1: Role.CODE, 2: Role.CODE})
+    assert out.order == [0, 1, 2, 3]
+    out = rules.layout(boxes, ["سطر اول نثر", "Golestan,", "Saadi", "سطر بعد"], W, H, hints={})
+    assert out.order == [0, 1, 2, 3]
+    # but a Persian label beside a formula, or an equation number in Persian digits, is still read right first
+    out = rules.layout(boxes, ["سطر اول نثر", "2*2 = 4", "مثال :", "سطر بعد"], W, H, hints={})
+    assert out.order == [0, 2, 1, 3]
+    out = rules.layout(boxes, ["سطر اول نثر", "E = mc2", "(۵-۳)", "سطر بعد"], W, H, hints={})
+    assert out.order == [0, 2, 1, 3]
+
+
 def test_detector_hints_win_and_page_numbers_go_last():
     boxes = [(400, 60, 600, 90), *column(100, 900, 150, 5), (480, 1300, 520, 1325)]
     texts = ["عنوان", "متن", "متن", "متن", "متن", "متن", "۱۲"]

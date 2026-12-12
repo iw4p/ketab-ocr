@@ -29,6 +29,9 @@ DIGITS_ONLY = re.compile(r"^[\s\-–—()\[\]۰-۹٠-٩0-9.:/]+$")
 LEADER_NUMBER = re.compile(r"^[\s.…·ـ_\-]*[0-9۰-۹٠-٩]{1,4}[\s.…·ـ_\-]*$")  # "۴۳......": a contents page number
 LEADER = re.compile(r"^[\s.…·ـ_\-]*$")
 PERSIAN_LETTER = re.compile("[ء-يپچژکگیۀ]")
+MIN_COLUMN_ROWS = 3  # rows of two lines that show where a gutter runs
+COLUMN_ROWS = 6  # rows side by side that are two columns of running text, not couplets or a label table
+FULL_WIDTH = 0.7  # running text: the median line fills this share of its column's width
 FOLD = str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ة": "ه", "ۀ": "ه", "أ": "ا", "إ": "ا", "آ": "ا"})
 
 
@@ -332,6 +335,68 @@ def _by_note_number(notes: list[int], texts: Sequence[str]) -> list[int]:
     return [i for _, g in sorted(groups, key=lambda g: g[0]) for i in g]
 
 
+def _rtl(text: str | None) -> bool:
+    """More Persian or Arabic letters than Latin ones: a line read right to left (as in analyze.py)."""
+    t = text or ""
+    return len(re.findall(r"[\u0600-\u06FF]", t)) > len(re.findall(r"[A-Za-z]", t))
+
+
+def _in_rows(col: Sequence[int], boxes: Boxes, texts: Sequence[str], roles: Mapping[int, Role], hm: float) -> list[int]:
+    """A column's lines in reading order. Rows of two lines show where a gutter runs; rows with a line across it
+    (a spanning title, a masthead) cut the column into segments. A segment of COLUMN_ROWS or more rows with running
+    text on both sides is two columns that columns() joined because of the spanning lines: right column top to bottom,
+    then the left one. Everything else (a couplet or two in prose, a label table, a label beside a formula) goes row by
+    row, each row right to left unless it is code or Latin with no Persian line."""
+    rs = rows(col, boxes, hm)
+
+    def ltr(ids) -> bool:
+        return any(roles.get(i) == Role.CODE for i in ids) or (
+            not any(_rtl(texts[i]) for i in ids) and any(re.search("[A-Za-z]", texts[i] or "") for i in ids)
+        )
+
+    def by_rows(rows_: list[list[int]]) -> list[int]:
+        return [i for row in rows_ for i in sorted(row, key=lambda i: boxes[i][0] if ltr(row) else -boxes[i][2])]
+
+    gaps = []
+    for row in rs:
+        if len(row) == 2:
+            a, b = sorted(row, key=lambda i: -boxes[i][2])
+            if boxes[b][2] < boxes[a][0]:
+                gaps.append((boxes[b][2] + boxes[a][0]) / 2)
+    if len(gaps) < MIN_COLUMN_ROWS:
+        return by_rows(rs)
+    x = float(np.median(gaps))
+    out: list[int] = []
+    seg: list[list[int]] = []
+
+    def full(side: list[int]) -> bool:  # running text: most lines as wide as their column (labels are ragged)
+        if not side:
+            return False
+        w = sorted(boxes[i][2] - boxes[i][0] for i in side)
+        return w[len(w) // 2] >= FULL_WIDTH * (max(boxes[i][2] for i in side) - min(boxes[i][0] for i in side))
+
+    def flush() -> None:
+        both = sum(1 for row in seg if any(boxes[i][2] <= x for i in row) and any(boxes[i][0] >= x for i in row))
+        ids = [i for row in seg for i in row]
+        right = [i for i in ids if boxes[i][0] >= x]
+        left = [i for i in ids if boxes[i][2] <= x]
+        if both >= COLUMN_ROWS and len(ids) < len(col) and full(right) and full(left):
+            first, second = (left, right) if ltr(ids) else (right, left)
+            out.extend(_in_rows(first, boxes, texts, roles, hm) + _in_rows(second, boxes, texts, roles, hm))
+        else:
+            out.extend(by_rows(seg))
+        seg.clear()
+
+    for row in rs:
+        if any(boxes[i][0] < x < boxes[i][2] for i in row):
+            flush()
+            out.extend(by_rows([row]))
+        else:
+            seg.append(row)
+    flush()
+    return out
+
+
 def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     """Header, then columns right to left (the second line of a pair - a couplet's left half, a contents entry's page
     number - right after the first), tables and figure text as blocks where they start, footnotes, page numbers last."""
@@ -339,7 +404,7 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
     main = [i for i in ids if roles[i] in FLOWING and i not in left_of.values()]
     flow: list[int] = []
     for col in columns(main, boxes, hm):
-        for i in sorted(col, key=lambda i: boxes[i][1]):
+        for i in _in_rows(col, boxes, texts, roles, hm):
             flow += [i, left_of[i]] if i in left_of else [i]
     for kind in (Role.TABLE, Role.FIGURE_TEXT):
         block = [i for i in ids if roles[i] == kind]
