@@ -29,6 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--page", action="store_true", help="treat images as whole pages, not single lines")
     parser.add_argument("--title", help="book title in the EPUB (default: the file name)")
     parser.add_argument("--version", default=DEFAULT_VERSION, help=f"reader model version (default: {DEFAULT_VERSION})")
+    parser.add_argument(
+        "--revision", help="Hub tag, branch or commit of the models (default: this release's tag; main for the newest)"
+    )
     parser.add_argument("--model", help="path to a local reader .onnx instead of downloading one (lines only)")
     parser.add_argument("--no-crop", action="store_true", help="lines: do not cut oversized blank margins")
     parser.add_argument(
@@ -40,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     is_book = args.page or any(Path(p).suffix.lower() == ".pdf" for p in args.inputs)
     if is_book:
         return _book(args)
-    ocr = KetabOCR(args.model) if args.model else KetabOCR.from_hub(args.version)
+    ocr = KetabOCR(args.model) if args.model else KetabOCR.from_hub(args.version, revision=args.revision)
     texts = ocr.read_many(args.inputs, crop=not args.no_crop)
     for path, text in zip(args.inputs, texts):
         print(text if len(args.inputs) == 1 else f"{path}\t{text}")
@@ -55,7 +58,7 @@ def _book(args: argparse.Namespace) -> int:
     first = Path(args.inputs[0])
     out = args.out or first.with_suffix("")
     pages = parse_page_range(args.pages) if args.pages else None
-    models = load_models(version=args.version, english=not args.no_english)
+    models = load_models(version=args.version, english=not args.no_english, revision=args.revision)
 
     def progress(k: int, page) -> None:
         print(f"\rpage {k + 1}: {page.name}", end="", file=sys.stderr, flush=True)

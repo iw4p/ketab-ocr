@@ -43,13 +43,34 @@ class Recognition:
     confidence: float  # mean over the letters of the model's probability for each letter (0 when nothing was read)
 
 
-def hub_config(repo_id: str = HUB_REPO) -> dict:
+def release_revision() -> str:
+    """The Hub tag of the model files this release was tested with: the package's own tag, e.g. "v1.7.0"."""
+    from . import __version__
+
+    return f"v{__version__}"
+
+
+def hub_download(name: str, repo_id: str = HUB_REPO, revision: str | None = None) -> str:
+    """A file from the Hub repo, downloaded once, then cached. ``revision``: a tag, branch or commit; by default
+    :func:`release_revision`, so a release always gets the bytes it was tested with. Where the Hub has no such tag (a
+    development version, or an offline cache from before tags), the newest files on ``main``."""
+    from huggingface_hub import hf_hub_download
+
+    if revision is not None:
+        return hf_hub_download(repo_id, name, revision=revision)
+    from huggingface_hub.utils import LocalEntryNotFoundError, RevisionNotFoundError
+
+    try:
+        return hf_hub_download(repo_id, name, revision=release_revision())
+    except (RevisionNotFoundError, LocalEntryNotFoundError):
+        return hf_hub_download(repo_id, name)
+
+
+def hub_config(repo_id: str = HUB_REPO, revision: str | None = None) -> dict:
     """The repo's config.json (default version, model list). The Hub counts a model's downloads by requests for this
     file. Never fails: offline or without the file, an empty dict."""
     try:
-        from huggingface_hub import hf_hub_download
-
-        return json.loads(Path(hf_hub_download(repo_id, "config.json")).read_text(encoding="utf-8"))
+        return json.loads(Path(hub_download("config.json", repo_id, revision)).read_text(encoding="utf-8"))
     except Exception:
         return {}
 
@@ -76,17 +97,18 @@ class KetabOCR:
         self.line_height = int(meta.get("line_height", LINE_HEIGHT))
 
     @classmethod
-    def from_hub(cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, **kwargs) -> KetabOCR:
-        """Load a model version (e.g. "v10", "v3") from the Hugging Face Hub."""
-        from huggingface_hub import hf_hub_download
-
-        hub_config(repo_id)
+    def from_hub(
+        cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, revision: str | None = None, **kwargs
+    ) -> KetabOCR:
+        """Load a model version (e.g. "v10", "v3") from the Hugging Face Hub. ``revision``: see :func:`hub_download`
+        (default: the files this release was tested with; "main" for the newest)."""
+        hub_config(repo_id, revision)
         if "lines" not in kwargs:
             try:
-                kwargs["lines"] = hf_hub_download(repo_id, LINE_FINDER)
+                kwargs["lines"] = hub_download(LINE_FINDER, repo_id, revision)
             except Exception:  # offline with an older cache: blank rows only
                 kwargs["lines"] = None
-        return cls(hf_hub_download(repo_id, f"models/{version}.onnx"), **kwargs)
+        return cls(hub_download(f"models/{version}.onnx", repo_id, revision), **kwargs)
 
     def read(self, image: ImageLike, crop: bool = True, split: bool = True) -> str:
         """Read the text in an image of a text line. `image` is a path, a PIL image or a numpy array.

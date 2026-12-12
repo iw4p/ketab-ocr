@@ -1,0 +1,57 @@
+# Model files and versions
+
+The models live on the Hugging Face Hub, in [iw4p/ketab-ocr](https://huggingface.co/iw4p/ketab-ocr). This page says
+which files a release of the package uses, when a file may change, and what a reader file must look like, so that the
+package, and apps that load the same files in other languages, always get the bytes they were tested with.
+
+## Which files a release uses
+
+- Every package release has a **Hub tag with the same name** (`v1.7.0`), on the Hub commit the release was tested with.
+- `KetabOCR.from_hub()`, `load_models()` and the `ketab-ocr` command download from that tag. Without the tag on the
+  Hub (a development version) they use `main`, as before.
+- `revision=` (`--revision` on the command line) picks another tag, a branch or a commit: `revision="main"` for the
+  newest files, `revision="v1.6.2"` for an older release's.
+
+## When a file may change
+
+- **A file under a release tag never changes.** A fix, even to a label inside a file, is a new commit and, with the next
+  release, a new tag. The old tag keeps pointing at the old bytes.
+- **A new or retrained model gets a new name** (`models/v11.onnx`), never the name of an existing one.
+- `main` holds the newest files and may move at any time.
+
+## Reader contract 1
+
+What `models/<version>.onnx` must look like for code that reads it (`KetabOCR` here):
+
+| | name | type and shape | meaning |
+|---|---|---|---|
+| input | `image` | float32 `[N, 1, 48, W]`, `W` a multiple of 4 | grey line images, ink 1, paper 0, right-padded with 0 |
+| input | `widths` | int64 `[N]` | each image's width before padding |
+| output | `logprobs` | float32 `[N, T, C]` | log-probabilities per time step; class 0 is the CTC blank |
+| output | `lengths` | int64 `[N]` | valid time steps per image |
+
+ONNX metadata: `alphabet` (JSON list, class `i` is `alphabet[i - 1]`), `line_height` (`48`) and `version` (`v10`).
+Text is decoded greedily (best class per step, repeats and blanks dropped) and comes out left to right as printed.
+A reader that breaks any of this is contract 2, and `config.json` says so.
+
+## `config.json`
+
+Besides the default version and the model list, it says which contract the readers follow and what every file's
+SHA-256 is, so a downloader can check what it got:
+
+```json
+{
+  "contract": 1,
+  "files": {"models/v10.onnx": "98208e30…", "book/lines.onnx": "…"}
+}
+```
+
+## Releasing
+
+1. Upload the model files to `main` and test the package with them.
+2. Release the package (`v1.8.0` on GitHub and PyPI).
+3. Tag the Hub commit the release was tested with, under the same name:
+
+   ```bash
+   hf repos tag create iw4p/ketab-ocr v1.8.0 --revision <commit>
+   ```

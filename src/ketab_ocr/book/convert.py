@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
-from ..ocr import DEFAULT_VERSION, HUB_REPO, KetabOCR, hub_config
+from ..ocr import DEFAULT_VERSION, HUB_REPO, KetabOCR, hub_config, hub_download
 from .layout.analyze import Models, analyze_page
 from .layout.book_rules import fix_book
 from .models.couplets import CoupletModel
@@ -51,18 +51,19 @@ def load_models(
     model_dir: str | Path | None = None,
     english: bool = True,
     threads: int | None = None,
+    revision: str | None = None,
 ) -> Models:
-    """Models from the Hugging Face Hub (downloaded once, then cached), or from ``model_dir`` laid out as on the Hub."""
+    """Models from the Hugging Face Hub (downloaded once, then cached), or from ``model_dir`` laid out as on the Hub.
+    ``revision``: the Hub tag, branch or commit (default: the files this release was tested with; see
+    :func:`~ketab_ocr.ocr.hub_download`)."""
 
     def path(name: str) -> str:
         if model_dir is not None:
             return str(Path(model_dir) / name)
-        from huggingface_hub import hf_hub_download
-
-        return hf_hub_download(repo_id, name)
+        return hub_download(name, repo_id, revision)
 
     if model_dir is None:
-        hub_config(repo_id)
+        hub_config(repo_id, revision)
     return Models(
         reader=KetabOCR(path(f"models/{version}.onnx"), threads=threads),
         lines=TextLineDetector(path(BOOK_MODELS["lines"]), threads=threads),
