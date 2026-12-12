@@ -46,12 +46,20 @@ SHA-256 is, so a downloader can check what it got:
 }
 ```
 
+## Developing a new model
+
+A checkout reads its own version's tag, which holds only released files. To test a model that is on `main` but not in a
+release yet (`from_hub("v11")`), pass `revision="main"` (`--revision main`), or first bump the package version: a
+version without a Hub tag falls back to `main`, with a warning.
+
 ## Releasing
 
-1. Upload the model files to `main` and test the package with them.
-2. Release the package (`v1.8.0` on GitHub and PyPI).
-3. Tag the Hub commit the release was tested with, under the same name:
+1. Upload the model files to `main`, and test the package with them (`--revision main`, or with the new version
+   already set; see above).
+2. Tag the Hub commit the release was tested with, under the release's name, **before** the PyPI upload: a release
+   published before its tag reads `main` (with only a warning), so its users wouldn't get the tested files.
 
    ```bash
    hf repos tag create iw4p/ketab-ocr v1.8.0 --revision <commit>
    ```
+3. Release the package (`v1.8.0` on GitHub and PyPI).

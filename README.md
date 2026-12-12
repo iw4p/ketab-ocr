@@ -63,7 +63,7 @@ also when the lines touch: the line finder (`book/lines.onnx`, 4.8 MB) tells the
 ketab-ocr line.png
 ```
 
-The models come from the Hub tag of this release (`v1.7.0`), so a release always reads with the files it was tested
+The models come from this release's Hub tag, so a release always reads with the files it was tested
 with; `revision="main"` (`--revision main`) takes the newest. [MODELS.md](MODELS.md) says when a model file may change.
 
 ## Accuracy

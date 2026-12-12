@@ -48,10 +48,18 @@ def test_default_is_the_release_tag(hub):
 
 
 @pytest.mark.parametrize("error", [RevisionNotFoundError, LocalEntryNotFoundError])
-def test_no_tag_falls_back_to_main(hub, error):
+def test_no_tag_falls_back_to_main_with_a_warning(hub, error, caplog):
     fake = hub(missing={ocr.release_revision(): error})
     assert ocr.hub_download("models/v10.onnx") == "/cache/main/models/v10.onnx"
     assert fake.calls == [("models/v10.onnx", ocr.release_revision()), ("models/v10.onnx", None)]
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert ocr.release_revision() in caplog.text and "main" in caplog.text
+
+
+def test_tag_found_logs_nothing(hub, caplog):
+    hub()
+    ocr.hub_download("models/v10.onnx")
+    assert not caplog.records
 
 
 def test_asked_revision_has_no_fallback(hub):

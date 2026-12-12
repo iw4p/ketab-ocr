@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from PIL import Image
 
 from ._onnx import session
 from .bidi import logical_from_visual
+
+log = logging.getLogger(__name__)
 
 HUB_REPO = "iw4p/ketab-ocr"
 DEFAULT_VERSION = "v10"
@@ -60,9 +63,11 @@ def hub_download(name: str, repo_id: str = HUB_REPO, revision: str | None = None
         return hf_hub_download(repo_id, name, revision=revision)
     from huggingface_hub.utils import LocalEntryNotFoundError, RevisionNotFoundError
 
+    tag = release_revision()
     try:
-        return hf_hub_download(repo_id, name, revision=release_revision())
+        return hf_hub_download(repo_id, name, revision=tag)
     except (RevisionNotFoundError, LocalEntryNotFoundError):
+        log.warning("%s: no Hub tag %s (or not in the offline cache); using the newest files on main", name, tag)
         return hf_hub_download(repo_id, name)
 
 
