@@ -32,9 +32,11 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest"]
 dev = ["pytest", "ruff"]
+web = ["streamlit>=1.38"]
 
 [project.scripts]
 ketab-ocr = "ketab_ocr.cli:main"
+ketab-ocr-web = "ketab_ocr.web:launch"
 
 [project.urls]
 Homepage = "https://github.com/iw4p/ketab-ocr"

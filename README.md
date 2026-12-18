@@ -24,6 +24,19 @@ pip install ketab-ocr
 
 Python 3.10–3.14 (3.15 waits for an `onnxruntime` build).
 
+## Web app
+
+Run the optional Persian, right-to-left web interface locally:
+
+```bash
+pip install "ketab-ocr[web]"
+ketab-ocr-web
+```
+
+Upload a PDF or page images to create an EPUB, Word document, Markdown, HTML and, for scanned pages, a searchable PDF.
+The OCR runs on your computer; model files are downloaded from the Hugging Face Hub on first use and cached for later
+runs. The interface adapts to mobile and desktop screens.
+
 ## Books
 
 ```bash
