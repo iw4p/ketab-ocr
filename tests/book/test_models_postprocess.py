@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from ketab_ocr.book.models.english import looks_english
 from ketab_ocr.book.models.layout_detector import regions_from_outputs
@@ -38,6 +39,10 @@ def test_english_line_test():
 
 def test_page_range():
     assert parse_page_range("1-3,7, 9-10") == [1, 2, 3, 7, 9, 10]
+    assert parse_page_range("3,1-2,2-4") == [3, 1, 2, 4]  # each page once, order first asked for
+    for spec in ("", ",", "1-", "-3", "1-2-3", "0", "3-1", "a", "1_0"):
+        with pytest.raises(ValueError, match="bad page range"):
+            parse_page_range(spec)
 
 
 def test_page_json_round_trip():
