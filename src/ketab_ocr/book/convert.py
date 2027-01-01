@@ -100,6 +100,8 @@ def convert(
     real text only), ``pages/*.json`` (plus ``pages/*.jpg`` for scanned pages, used for the searchable PDF) and
     ``assets/*.png``.
     """
+    if pages is not None and not pages:
+        raise ValueError("pages is empty: pass page numbers, or None for all pages")
     paths = [Path(inputs)] if isinstance(inputs, (str, Path)) else [Path(p) for p in inputs]
     out = Path(out_dir)
     (out / "pages").mkdir(parents=True, exist_ok=True)

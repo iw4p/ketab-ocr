@@ -39,7 +39,7 @@ def iter_pages(path: str | Path, pages: Sequence[int] | None = None) -> Iterator
 def _pdf_pages(path: Path, pages: Sequence[int] | None) -> Iterator[PageImage]:
     pdf = pdfium.PdfDocument(path)
     try:
-        numbers = pages or range(1, len(pdf) + 1)
+        numbers = pages if pages is not None else range(1, len(pdf) + 1)
         for number in numbers:
             if not 1 <= number <= len(pdf):
                 raise ValueError(f"{path.name} has {len(pdf)} pages, no page {number}")
@@ -78,15 +78,25 @@ def _is_scan(page: pdfium.PdfPage, page_area: float) -> bool:
 
 
 def parse_page_range(spec: str) -> list[int]:
-    """'1-5,8,10-12' -> [1, 2, 3, 4, 5, 8, 10, 11, 12]"""
+    """'1-5,8,10-12' -> [1, 2, 3, 4, 5, 8, 10, 11, 12]. Each page once, in the order first asked for;
+    a spec with no page in it, or a malformed part ('1-', '1-2-3', 'a'), is a ValueError."""
     out: list[int] = []
+    seen: set[int] = set()
     for part in spec.split(","):
         part = part.strip()
         if not part:
             continue
-        first, _, last = part.partition("-")
-        a, b = int(first), int(last or first)
+        first, dash, last = part.partition("-")
+        first, last = first.strip(), last.strip()
+        if not first.isdecimal() or (dash and not last.isdecimal()):
+            raise ValueError(f"bad page range: {part}")
+        a, b = int(first), int(last) if dash else int(first)
         if a < 1 or b < a:
             raise ValueError(f"bad page range: {part}")
-        out.extend(range(a, b + 1))
+        for number in range(a, b + 1):
+            if number not in seen:
+                seen.add(number)
+                out.append(number)
+    if not out:
+        raise ValueError(f"bad page range: {spec!r}")
     return out
