@@ -13,7 +13,7 @@ On 95 tables of the formula/table test set (scanned look): 86% of the structure 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import cv2
@@ -44,6 +44,7 @@ class Table:
 
     rows: list[list[str]]
     spans: list[list[tuple[int, int]]]
+    order: list[int] = field(default_factory=list)  # the lines, cell by cell in reading order
 
 
 class TableModel:
@@ -145,13 +146,16 @@ def grid_table(cells: Sequence[Cell], boxes: Sequence[Sequence[float]], texts: S
         got.setdefault(k, []).append(i)
     rows: list[list[str]] = []
     spans: list[list[tuple[int, int]]] = []
+    order: list[int] = []
     for r in sorted({c.row for c in cells}):
         ks = sorted((k for k, c in enumerate(cells) if c.row == r), key=lambda k: -cells[k].col)  # right to left
-        rows.append([_join(got.get(k, []), boxes, texts) for k in ks])
+        in_cells = [_in_order(got.get(k, []), boxes) for k in ks]
+        rows.append([" ".join(texts[i] for i in ids if texts[i]).strip() for ids in in_cells])
+        order += [i for ids in in_cells for i in ids]
         spans.append([(cells[k].rowspan, cells[k].colspan) for k in ks])
     if all(s == (1, 1) for row in spans for s in row):
         spans = []
-    return Table(rows, spans)
+    return Table(rows, spans, order)
 
 
 def _fit(line: Sequence[float], cell: Sequence[float]) -> tuple[float, float]:
@@ -162,13 +166,12 @@ def _fit(line: Sequence[float], cell: Sequence[float]) -> tuple[float, float]:
     return overlap, -distance
 
 
-def _join(ids: list[int], boxes: Sequence[Sequence[float]], texts: Sequence[str]) -> str:
+def _in_order(ids: list[int], boxes: Sequence[Sequence[float]]) -> list[int]:
     """A cell's lines in reading order: top to bottom, right to left within a line's height."""
-    if not ids:
-        return ""
+    if len(ids) < 2:
+        return ids
     h = float(np.median([boxes[i][3] - boxes[i][1] for i in ids])) or 1.0
-    order = sorted(ids, key=lambda i: (round(boxes[i][1] / (0.7 * h)), -boxes[i][2]))
-    return " ".join(texts[i] for i in order if texts[i]).strip()
+    return sorted(ids, key=lambda i: (round(boxes[i][1] / (0.7 * h)), -boxes[i][2]))
 
 
 def table_cells(boxes: Sequence[Sequence[float]], texts: Sequence[str]) -> list[list[str]]:

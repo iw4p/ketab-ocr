@@ -16,7 +16,7 @@ package, and apps that load the same files in other languages, always get the by
 
 - **A file under a release tag never changes.** A fix, even to a label inside a file, is a new commit and, with the next
   release, a new tag. The old tag keeps pointing at the old bytes.
-- **A new or retrained model gets a new name** (`models/v11.onnx`), never the name of an existing one.
+- **A new or retrained model gets a new name** (`models/v11.onnx` next to `models/v10.onnx`), never the name of an existing one.
 - `main` holds the newest files and may move at any time.
 
 ## Reader contract 1
@@ -32,24 +32,32 @@ What `models/<version>.onnx` must look like for code that reads it (`KetabOCR` h
 
 ONNX metadata: `alphabet` (JSON list, class `i` is `alphabet[i - 1]`), `line_height` (`48`) and `version` (`v10`).
 Text is decoded greedily (best class per step, repeats and blanks dropped) and comes out left to right as printed.
-A reader that breaks any of this is contract 2, and `config.json` says so.
+A reader that breaks any of this has a higher contract number, and `config.json` says so.
+
+## Reader contract 2
+
+Contract 1 with one addition, from `v11` on: the alphabet can hold **U+E0F1**, a private character that is **never text**.
+The reader writes it directly left of a raised note number. Code that decodes a reader itself must take it out of the
+text (`text.replace("\ue0f1", "")`), or use it to know which numbers are raised, as `ketab_ocr/raised.py` does. Package
+releases up to 1.8.1 don't know the character: use `v11` with 1.9.0 or newer. `v3` to `v10` never write it, so code for
+contract 2 reads them too.
 
 ## `config.json`
 
-Besides the default version and the model list, it says which contract the readers follow and what every file's
+Besides the default version and the model list, it says the highest contract the readers follow and what every file's
 SHA-256 is, so a downloader can check what it got:
 
 ```json
 {
-  "contract": 1,
-  "files": {"models/v10.onnx": "98208e30…", "book/lines.onnx": "…"}
+  "contract": 2,
+  "files": {"models/v11.onnx": "6812ad81…", "book/lines.onnx": "…"}
 }
 ```
 
 ## Developing a new model
 
 A checkout reads its own version's tag, which holds only released files. To test a model that is on `main` but not in a
-release yet (`from_hub("v11")`), pass `revision="main"` (`--revision main`), or first bump the package version: a
+release yet (`from_hub("v12")`), pass `revision="main"` (`--revision main`), or first bump the package version: a
 version without a Hub tag falls back to `main`, with a warning.
 
 ## Releasing

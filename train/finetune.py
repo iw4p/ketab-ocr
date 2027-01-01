@@ -25,8 +25,9 @@ from huggingface_hub import hf_hub_download
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 
-from ketab_ocr.bidi import logical_from_visual, visual_label
+from ketab_ocr.bidi import visual_label
 from ketab_ocr.ocr import HUB_REPO, MAX_WIDTH, PAD_RIGHT, preprocess
+from ketab_ocr.raised import from_visual
 
 # ---- model (same layout as the released weights)
 
@@ -91,7 +92,7 @@ class Reader(nn.Module):
 
 
 def load_base(base, repo_id):
-    """A released version ("v10") from the Hub, or a local .safetensors file from an earlier fine-tune."""
+    """A released version ("v11") from the Hub, or a local .safetensors file from an earlier fine-tune."""
     path = base if base.endswith(".safetensors") else hf_hub_download(repo_id, f"pytorch/{base}.safetensors")
     with safe_open(path, "pt") as f:
         meta = f.metadata()
@@ -178,7 +179,7 @@ def decode(logprobs, lengths, alphabet):
             if k != previous and k != 0:
                 chars.append(alphabet[k - 1])
             previous = k
-        texts.append(logical_from_visual("".join(chars)).strip())
+        texts.append(from_visual("".join(chars))[0])  # without the marks of raised numbers
     return texts
 
 
@@ -239,7 +240,7 @@ def main():
     parser = argparse.ArgumentParser(description="Fine-tune Ketab OCR on your own text lines.")
     parser.add_argument("--data", required=True, help="folder with labels.tsv and the line images")
     parser.add_argument("--out", required=True, help="where to write the fine-tuned .onnx model")
-    parser.add_argument("--base", default="v10", help="version to start from (default: v10) or a .safetensors file")
+    parser.add_argument("--base", default="v11", help="version to start from (default: v11) or a .safetensors file")
     parser.add_argument("--repo", default=HUB_REPO)
     parser.add_argument("--epochs", type=int, default=10)
     parser.add_argument("--lr", type=float, default=3e-4)

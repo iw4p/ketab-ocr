@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 import zipfile
 from collections.abc import Sequence
@@ -9,13 +10,35 @@ from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 
-from .render import CSS
+from .render import stylesheet
 from .toc import TocEntry, chunk_file, nav_html
 
 XHTML = (
-    '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml" xml:lang="fa" dir="rtl">'
+    '<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"{epub} xml:lang="fa" dir="rtl">'
     '<head><title>{title}</title><link rel="stylesheet" href="style.css"/></head><body>{body}</body></html>'
 )
+
+EPUB_NS = ' xmlns:epub="http://www.idpf.org/2007/ops"'
+NOTE_ID = re.compile(r'<aside [^>]*id="(fn\d+)"')
+NOTE_LINK = re.compile(r' href="#(fn\d+)"')
+
+
+def _with_notes(chunks: Sequence[str]) -> list[str]:
+    """Links to footnotes as EPUB readers know them (a tap opens the note): ``epub:type`` on both ends, and the file
+    name in a link to a note that stands in another chunk (its paragraph ran over the page break)."""
+    where = {note: k for k, body in enumerate(chunks) for note in NOTE_ID.findall(body)}
+    out = []
+    for k, body in enumerate(chunks):
+
+        def link(m: re.Match, k: int = k) -> str:
+            at = where.get(m.group(1), k)
+            return f' href="{chunk_file(at) if at != k else ""}#{m.group(1)}"'
+
+        body = NOTE_LINK.sub(link, body)
+        for kind in ("noteref", "footnote"):
+            body = body.replace(f' role="doc-{kind}"', f' epub:type="{kind}" role="doc-{kind}"')
+        out.append(body)
+    return out
 
 
 def write_epub(
@@ -32,14 +55,15 @@ def write_epub(
             '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>'
             "</rootfiles></container>",
         )
-        for k, body in enumerate(chunks):
-            z.writestr(f"OEBPS/{chunk_file(k)}", XHTML.format(title=k + 1, body=body))
+        for k, body in enumerate(_with_notes(chunks)):
+            epub = EPUB_NS if " epub:type=" in body else ""
+            z.writestr(f"OEBPS/{chunk_file(k)}", XHTML.format(title=k + 1, body=body, epub=epub))
             items.append(f'<item id="p{k}" href="{chunk_file(k)}" media-type="application/xhtml+xml"/>')
             spine.append(f'<itemref idref="p{k}"/>')
         for k, (name, data) in enumerate(sorted(assets.items())):
             z.writestr(f"OEBPS/assets/{name}", data)
             items.append(f'<item id="a{k}" href="assets/{escape(name)}" media-type="image/png"/>')
-        z.writestr("OEBPS/style.css", CSS)
+        z.writestr("OEBPS/style.css", stylesheet(chunks))
         z.writestr(
             "OEBPS/nav.xhtml",
             '<?xml version="1.0" encoding="utf-8"?>'

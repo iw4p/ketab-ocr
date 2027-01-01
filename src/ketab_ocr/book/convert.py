@@ -19,7 +19,7 @@ from .models.tables import TableModel
 from .models.text_lines import TextLineDetector
 from .output.epub import write_epub
 from .output.export import write_docx, write_markdown
-from .output.render import CSS, BookRenderer
+from .output.render import BookRenderer, stylesheet
 from .output.searchable_pdf import write_searchable_pdf
 from .output.toc import table_of_contents
 from .page import Page
@@ -52,10 +52,11 @@ def load_models(
     english: bool = True,
     threads: int | None = None,
     revision: str | None = None,
+    spelling: bool = False,
 ) -> Models:
     """Models from the Hugging Face Hub (downloaded once, then cached), or from ``model_dir`` laid out as on the Hub.
     ``revision``: the Hub tag, branch or commit (default: the files this release was tested with; see
-    :func:`~ketab_ocr.ocr.hub_download`)."""
+    :func:`~ketab_ocr.ocr.hub_download`). ``spelling``: see :class:`~ketab_ocr.ocr.KetabOCR`."""
 
     def path(name: str) -> str:
         if model_dir is not None:
@@ -65,7 +66,7 @@ def load_models(
     if model_dir is None:
         hub_config(repo_id, revision)
     return Models(
-        reader=KetabOCR(path(f"models/{version}.onnx"), threads=threads),
+        reader=KetabOCR(path(f"models/{version}.onnx"), threads=threads, spelling=spelling),
         lines=TextLineDetector(path(BOOK_MODELS["lines"]), threads=threads),
         layout=LayoutDetector(path(BOOK_MODELS["layout"]), threads=threads),
         couplets=CoupletModel(path(BOOK_MODELS["couplets"]), threads=threads),
@@ -132,7 +133,8 @@ def build_outputs(pages: list[Page], out: str | Path, title: str) -> Result:
     assets = {name: (out / "assets" / name).read_bytes() for name in sorted(used) if (out / "assets" / name).exists()}
     write_epub(out / "book.epub", title, chunks, toc, assets)
     html = (
-        f'<html dir="rtl"><head><meta charset="utf-8"><title>{escape(title)}</title><style>{CSS}</style></head><body>'
+        f'<html dir="rtl"><head><meta charset="utf-8"><title>{escape(title)}</title>'
+        f"<style>{stylesheet(chunks)}</style></head><body>"
     )
     (out / "book.html").write_text(html + "<hr/>".join(chunks) + "</body></html>", encoding="utf-8")
     write_markdown(out / "book.md", chunks, toc, title)

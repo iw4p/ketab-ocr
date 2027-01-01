@@ -3,18 +3,22 @@ half-line found in pieces, specks between the halves."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import cv2
 import numpy as np
 
-from ..geometry import Box, line_height
+from ..geometry import Box, contains_center, line_height
 from ..layout import rules
+from ..models.tables import Cell
+from .region import without_rules
 
 WIDE_HALF = 4  # part_overlaps: a couplet half is at least this many line heights wide...
 HALF_GAP = 0.5  # ...and the halves are this many line heights apart (a word gap is about 0.3)
 GUTTER_ROWS = 4  # _gutter: a page of couplets has at least this many rows with both halves...
 GUTTER_CROSS = 0.1  # ...and at most this share of its lines crossing the band between them
+CELL_BLANK = 0.5  # split_at_cells: a gap between two cells is at least this many line heights, or holds a rule
+CELL_INK = 0.3  # ...and each side of a cut has ink at least this many line heights across
 COUPLET_SHARE = 0.5  # _gutter: ...and couplets make up at least this share of the page's lines
 JOIN_GAP = 2.5  # verse_rows: pieces of a half-line at most this many line heights apart are one line
 
@@ -49,6 +53,53 @@ def part_overlaps(boxes: list[Box], gray: np.ndarray) -> list[Box]:
             left[2] = min(left[2], float(max(g0 + 1, right[0])))  # what left cedes lies inside right
             right[0] = max(right[0], float(min(g1 - 1, left[2])))  # and the other way round
     return [tuple(b) for b in out]  # type: ignore[misc]
+
+
+def split_at_cells(boxes: list[Box], grids: Mapping[Box, Sequence[Cell]], gray: np.ndarray) -> list[Box]:
+    """A found line that runs over two or more cells of a table is cut at the borders between them. The table model says
+    where a border is about; the cut is made in the blank gap nearest to it, if that gap is wide (CELL_BLANK line
+    heights) or holds an upright rule. Without such a gap the line stays whole, and no cut leaves a mere bracket or
+    speck (CELL_INK) on its own."""
+    out = list(boxes)
+    for table, cells in grids.items():
+        inside = [b for b in out if contains_center(table, b)]
+        if len(cells) < 2 or not inside:
+            continue
+        x0, y0, x1, y1 = (max(0, int(v)) for v in table)
+        ink = gray[y0:y1, x0:x1]
+        if ink.size == 0:
+            continue
+        h = line_height(inside)
+        dark = ink <= _otsu(ink)
+        text, walls = without_rules(dark, h)
+        for b in inside:
+            cuts: list[tuple[float, float]] = []
+            cy = (b[1] + b[3]) / 2
+            top, bottom = int(max(b[1] - y0, 0)), int(b[3] - y0)
+            start, end = int(max(b[0] - x0, 0)), int(b[2] - x0)
+            inverted = dark[top:bottom, start:end].mean() > 0.5  # white letters on a dark cell
+            cols = (~dark if inverted else text)[top:bottom].any(axis=0)
+            row = sorted((c for c in cells if c.box[1] <= cy <= c.box[3]), key=lambda c: c.box[0])
+            for left, right in zip(row, row[1:]):
+                border = (left.box[2] + right.box[0]) / 2
+                if not b[0] + 0.3 * h < border < b[2] - 0.3 * h:
+                    continue
+                lo, hi = int(max(b[0] - x0, border - x0 - h)), int(min(b[2] - x0, border - x0 + h))
+                gap = _widest_blank(cols[lo:hi])
+                if gap is None:
+                    continue
+                g0, g1 = lo + gap[0], lo + gap[1]
+                ruled = walls[top:bottom, max(0, g0 - 1) : g1 + 1].any(axis=1).mean() > 0.6
+                since = int(cuts[-1][1] - x0) if cuts else start
+                if min(_extent(cols[since:g0]), _extent(cols[g1:end])) < CELL_INK * h:
+                    continue
+                if g1 - g0 >= CELL_BLANK * h or (ruled and g1 > g0):
+                    cuts.append((float(g0 + x0), float(g1 + x0)))
+            if cuts:
+                k = out.index(b)
+                starts, ends = [b[0], *(c[1] for c in cuts)], [*(c[0] for c in cuts), b[2]]
+                out[k : k + 1] = [(s, b[1], e, b[3]) for s, e in zip(starts, ends)]
+    return out
 
 
 def verse_rows(boxes: list[Box], texts: list[str]) -> list[Box]:
@@ -129,6 +180,12 @@ def _gutter(boxes: list[Box]) -> tuple[float, float, list[tuple[int, int]]] | No
 def _otsu(gray: np.ndarray) -> float:
     t, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return float(t)
+
+
+def _extent(cols: np.ndarray) -> int:
+    """From the first True to the last, in pixels."""
+    at = np.flatnonzero(cols)
+    return int(at[-1] + 1 - at[0]) if len(at) else 0
 
 
 def _widest_blank(cols: np.ndarray) -> tuple[int, int] | None:

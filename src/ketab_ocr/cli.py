@@ -35,6 +35,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="path to a local reader .onnx instead of downloading one (lines only)")
     parser.add_argument("--no-crop", action="store_true", help="lines: do not cut oversized blank margins")
     parser.add_argument(
+        "--mark-raised", action="store_true", help="lines: write raised note numbers as ^3 (readers that mark them)"
+    )
+    parser.add_argument(
+        "--spelling",
+        action="store_true",
+        help="Persian and Arabic passages in their own spelling, not letter for letter as printed (readers of shapes)",
+    )
+    parser.add_argument(
         "--no-english", action="store_true", help="books: do not use the second reader for English lines"
     )
     parser.add_argument("-V", action="version", version=f"ketab-ocr {__version__}")
@@ -43,8 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     is_book = args.page or any(Path(p).suffix.lower() == ".pdf" for p in args.inputs)
     if is_book:
         return _book(args)
-    ocr = KetabOCR(args.model) if args.model else KetabOCR.from_hub(args.version, revision=args.revision)
-    texts = ocr.read_many(args.inputs, crop=not args.no_crop)
+    if args.model:
+        ocr = KetabOCR(args.model, spelling=args.spelling)
+    else:
+        ocr = KetabOCR.from_hub(args.version, revision=args.revision, spelling=args.spelling)
+    texts = ocr.read_many(args.inputs, crop=not args.no_crop, mark_raised=args.mark_raised)
     for path, text in zip(args.inputs, texts):
         print(text if len(args.inputs) == 1 else f"{path}\t{text}")
     return 0
@@ -58,7 +69,9 @@ def _book(args: argparse.Namespace) -> int:
     first = Path(args.inputs[0])
     out = args.out or first.with_suffix("")
     pages = parse_page_range(args.pages) if args.pages else None
-    models = load_models(version=args.version, english=not args.no_english, revision=args.revision)
+    models = load_models(
+        version=args.version, english=not args.no_english, revision=args.revision, spelling=args.spelling
+    )
 
     def progress(k: int, page) -> None:
         print(f"\rpage {k + 1}: {page.name}", end="", file=sys.stderr, flush=True)

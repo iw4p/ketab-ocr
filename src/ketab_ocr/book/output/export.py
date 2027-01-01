@@ -12,7 +12,7 @@ import io
 import re
 import zipfile
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -20,7 +20,30 @@ from xml.sax.saxutils import escape as xml_escape
 
 from PIL import Image
 
+from ...raised import Span, markup, part, pieces
 from .toc import TocEntry
+
+
+class Text(str):
+    """Text of a block that knows which stretches of it are raised. Used as a plain string it is just its characters."""
+
+    raised: tuple[Span, ...] = ()
+    notes: tuple[str, ...] = ()  # for each of them the id (Block.anchor) of its footnote, or ""
+
+    @classmethod
+    def of(cls, text: str, raised: Sequence[Span] = (), notes: Sequence[str] = ()) -> Text:
+        out = cls(text)
+        out.raised = tuple(raised)
+        out.notes = tuple(notes) or ("",) * len(out.raised)
+        return out
+
+
+def _raised(text: str) -> tuple[Span, ...]:
+    return text.raised if isinstance(text, Text) else ()
+
+
+def _notes(text: str) -> tuple[str, ...]:
+    return text.notes if isinstance(text, Text) else ()
 
 
 @dataclass
@@ -32,7 +55,7 @@ class Block:
     spans: list[list[tuple[int, int]]] = field(default_factory=list)  # table: (rowspan, colspan) of each cell
     src: str = ""  # figure, ornament: assets/<file>
     caption: str = ""
-    anchor: str = ""  # heading: its id in the chunk
+    anchor: str = ""  # heading, linked footnote: its id
 
 
 TEXT_TAGS = {"p": "paragraph", "h3": "heading", "aside": "note", "pre": "code"}
@@ -44,9 +67,21 @@ class _Reader(HTMLParser):
         self.blocks: list[Block] = []
         self.block: Block | None = None
         self.buf: list[str] | None = None
+        self.raised: list[Span] = []  # in the text of buf
+        self.notes: list[str] = []  # the footnote each of them links to, or ""
+        self.sup = 0  # where the open <sup> starts
+        self.link = ""  # the footnote of the open <a>
 
     def handle_starttag(self, tag: str, attrs) -> None:
         a = dict(attrs)
+        if tag == "sup":
+            self.sup = self._length()
+            return
+        if tag == "a":
+            self.link = (a.get("href") or "").lstrip("#")
+            return
+        if tag in TEXT_TAGS or tag in ("span", "td", "figcaption", "caption"):
+            self.raised, self.notes = [], []
         if tag in TEXT_TAGS and self.block is None:
             self.block, self.buf = Block(TEXT_TAGS[tag], anchor=a.get("id") or ""), []
         elif tag == "div" and a.get("class") in ("beyt", "orn"):
@@ -69,7 +104,14 @@ class _Reader(HTMLParser):
         b = self.block
         if b is None:
             return
-        text = "".join(self.buf or [])
+        if tag == "sup":
+            self.raised.append((self.sup, self._length()))
+            self.notes.append(self.link)
+            return
+        if tag == "a":
+            self.link = ""
+            return
+        text = Text.of("".join(self.buf or []), self.raised, self.notes)
         if tag in TEXT_TAGS and b.kind == TEXT_TAGS[tag]:
             b.text = text
             self._close()
@@ -87,6 +129,9 @@ class _Reader(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.buf is not None:
             self.buf.append(data)
+
+    def _length(self) -> int:
+        return sum(map(len, self.buf or []))
 
     def _close(self) -> None:
         if self.block is not None:
@@ -139,6 +184,20 @@ def blocks(chunks: Sequence[str]) -> list[Block]:
     return reader.blocks
 
 
+def footnotes(items: Sequence[Block]) -> tuple[list[Block], dict[str, Block]]:
+    """The blocks with every link that has both ends, and the linked footnotes by id. A link without its note, or a note
+    without a link, becomes a plain superscript, or a plain note."""
+    texts = [t for b in items if b.kind != "note" for t in (b.text, *b.parts)]
+    linked = {n for t in texts for n in _notes(t)} & {b.anchor for b in items if b.kind == "note"} - {""}
+
+    def clean(t: str) -> str:
+        return Text.of(t, _raised(t), [n if n in linked else "" for n in _notes(t)]) if any(_notes(t)) else t
+
+    out = [replace(b, text=clean(b.text), parts=[clean(t) for t in b.parts]) for b in items]
+    notes = {b.anchor: b for b in out if b.kind == "note" and b.anchor in linked}
+    return out, notes
+
+
 def heading_levels(toc: Sequence[TocEntry]) -> dict[str, int]:
     """Heading anchor -> level (1..3) as in the table of contents; headings left out of it are level 3."""
     return {e.href.partition("#")[2]: e.level for e in toc if "#" in e.href}
@@ -151,12 +210,21 @@ _MD_BLOCK_START = re.compile(r"^(\s*)([#>+\-=]|[0-9]+[.)])")  # Markdown counts 
 
 
 def _md(text: str) -> str:
-    text = _MD_SPECIAL.sub(r"\\\1", " ".join(text.split()))
+    def plain(t: str) -> str:
+        return _MD_SPECIAL.sub(r"\\\1", re.sub(r"\s+", " ", t))
+
+    def raised(t: str, k: int) -> str:
+        return f"[^{notes[k][2:]}]" if notes[k] else f"<sup>{plain(t)}</sup>"
+
+    notes = _notes(text)
+    text = markup(text, _raised(text), plain, raised).strip()
+    text = re.sub(r"^(\[\^\d+\]):", r"\1\\:", text)  # a reference at the start is not a definition
     return _MD_BLOCK_START.sub(lambda m: m.group(1) + "\\" + m.group(2), text)
 
 
 def markdown(items: Sequence[Block], levels: dict[str, int] | None = None, title: str | None = None) -> str:
     levels = levels or {}
+    items, notes = footnotes(items)
     out: list[str] = [f"# {_md(title)}"] if title else []
     for b in items:
         if b.kind == "heading":
@@ -166,7 +234,7 @@ def markdown(items: Sequence[Block], levels: dict[str, int] | None = None, title
         elif b.kind == "couplet":  # one hemistich per line
             out.append("  \n".join(_md(p) for p in b.parts))
         elif b.kind == "note":
-            out.append("> " + _md(b.text))
+            out.append((f"[^{b.anchor[2:]}]: " if b.anchor in notes else "> ") + _md(b.text))
         elif b.kind == "code":
             fence = "````" if "```" in b.text else "```"
             out.append(f"{fence}\n{b.text}\n{fence}")
@@ -177,7 +245,7 @@ def markdown(items: Sequence[Block], levels: dict[str, int] | None = None, title
             table += ["| " + " | ".join(r) + " |" for r in rows[1:]]
             out.extend(([_md(b.caption)] if b.caption else []) + ["\n".join(table)])
         elif b.kind == "figure":
-            out.append(f"![{_md(b.caption)}]({b.src})" + (f"\n\n{_md(b.caption)}" if b.caption else ""))
+            out.append(f"![{_md(str(b.caption))}]({b.src})" + (f"\n\n{_md(b.caption)}" if b.caption else ""))
         elif b.kind == "ornament":
             out.append("* * *")
     return "\n\n".join(x for x in out if x.strip()) + "\n"
@@ -198,7 +266,7 @@ W_NS = (
     'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"'
 )
 FONT = "Times New Roman"  # has Persian letters on Windows and macOS; Word substitutes if a reader prefers another
-LATIN = re.compile(r"[A-Za-z](?:[A-Za-z0-9 .,:;'\"()\-/&%+=?!]*[A-Za-z0-9)%.])?")
+LATIN = re.compile(r"[A-Za-z](?:[A-Za-z0-9 .,:;'\"()\-–/&%+=?!]*[A-Za-z0-9)%.])?")
 LATIN_SPLIT = re.compile(f"({LATIN.pattern})")
 BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 EMU_PER_PIXEL = 914400 / 200  # crops are rendered at about 200 dpi
@@ -210,16 +278,25 @@ def _x(text: str) -> str:
 
 
 def _runs(text: str, rtl: bool = True, props: str = "") -> str:
-    """Runs of the text: Latin stretches left to right, the rest right to left."""
+    """Runs of the text: Latin stretches left to right, the rest right to left; raised numbers as superscript, with
+    their footnote if they have one."""
+    spans = _raised(text)
+    notes = {a: n for (a, _), n in zip(spans, _notes(text)) if n}
 
-    def run(t: str, right_to_left: bool) -> str:
-        rpr = props + ("<w:rtl/>" if right_to_left else "")
-        return f'<w:r>{f"<w:rPr>{rpr}</w:rPr>" if rpr else ""}<w:t xml:space="preserve">{_x(t)}</w:t></w:r>'
+    def run(t: str, right_to_left: bool, up: bool = False, note: str = "") -> str:
+        rpr = props + ('<w:vertAlign w:val="superscript"/>' if up else "") + ("<w:rtl/>" if right_to_left else "")
+        # the number stays the printed one ("custom mark"): the note's own text starts with it too
+        ref = f'<w:footnoteReference w:customMarkFollows="1" w:id="{note[2:]}"/>' if note else ""
+        return f'<w:r>{f"<w:rPr>{rpr}</w:rPr>" if rpr else ""}{ref}<w:t xml:space="preserve">{_x(t)}</w:t></w:r>'
 
     if not rtl:
         return run(text, False)
-    parts = LATIN_SPLIT.split(text)  # right-to-left, Latin, right-to-left, ...
-    return "".join(run(t, k % 2 == 0) for k, t in enumerate(parts) if t)
+    out, at = [], 0
+    for k, t in enumerate(LATIN_SPLIT.split(text)):  # right-to-left, Latin, right-to-left, ...
+        for piece, up in pieces(t, part(spans, at, at + len(t))):
+            out.append(run(piece, k % 2 == 0, up is not None, notes.get(at, "") if up is not None else ""))
+            at += len(piece)
+    return "".join(out)
 
 
 def _para(text: str, style: str | None = None, rtl: bool = True, extra: str = "") -> str:
@@ -340,8 +417,57 @@ STYLES = (
 )
 
 
+def _one_reference(items: Sequence[Block]) -> None:
+    """Word keeps one reference per footnote: further ones in the text are plain superscripts."""
+    seen: set[str] = {""}
+    for b in items:
+        for t in (b.text, *b.parts):
+            if any(_notes(t)):
+                t.notes = tuple(n if n not in seen and not seen.add(n) else "" for n in t.notes)
+
+
+def _add_footnotes(files: dict[str, str], notes: Sequence[Block]) -> None:
+    """The parts of a Word file that real footnotes need."""
+
+    def line(kind: str, k: int) -> str:
+        return (
+            f'<w:footnote w:type="{kind}" w:id="{k}"><w:p><w:pPr>'
+            f'<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>'
+            f"</w:pPr><w:r><w:{kind}/></w:r></w:p></w:footnote>"
+        )
+
+    style = _style(
+        "FootnoteText",
+        "footnote text",
+        '<w:spacing w:after="0" w:line="240" w:lineRule="auto"/>',
+        '<w:sz w:val="20"/><w:szCs w:val="22"/>',
+    )
+    texts = "".join(f'<w:footnote w:id="{b.anchor[2:]}">{_para(b.text, "FootnoteText")}</w:footnote>' for b in notes)
+    files["word/footnotes.xml"] = (
+        f"{XML}<w:footnotes {W_NS}>{line('separator', -1)}{line('continuationSeparator', 0)}{texts}</w:footnotes>"
+    )
+    files["word/settings.xml"] = (
+        f'{XML}<w:settings {W_NS}><w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>'
+        "</w:settings>"
+    )
+    files["word/styles.xml"] = files["word/styles.xml"].replace("</w:styles>", style + "</w:styles>")
+    for name in ("footnotes", "settings"):
+        files["[Content_Types].xml"] = files["[Content_Types].xml"].replace(
+            "</Types>",
+            f'<Override PartName="/word/{name}.xml" ContentType="application/vnd.openxmlformats-officedocument.'
+            f'wordprocessingml.{name}+xml"/></Types>',
+        )
+        files["word/_rels/document.xml.rels"] = files["word/_rels/document.xml.rels"].replace(
+            "</Relationships>",
+            f'<Relationship Id="rId{name.title()}" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+            f'relationships/{name}" Target="{name}.xml"/></Relationships>',
+        )
+
+
 def docx_bytes(items: Sequence[Block], levels: dict[str, int], title: str, asset_dir: str | Path) -> bytes:
     """``asset_dir``: the folder holding ``assets/<file>`` as referenced by figures and ornaments."""
+    items, notes = footnotes(items)
+    _one_reference(items)
     body: list[str] = [_para(title, "Title")] if title else []
     media: dict[str, tuple[str, bytes]] = {}  # src -> (relationship id, PNG bytes)
     sizes: dict[str, tuple[int, int]] = {}
@@ -374,7 +500,8 @@ def docx_bytes(items: Sequence[Block], levels: dict[str, int], title: str, asset
         elif b.kind == "couplet":
             verses.append(b.parts)
         elif b.kind == "note":
-            body.append(_para(b.text, "Note"))
+            if b.anchor not in notes:  # the others stand at the foot of their Word page
+                body.append(_para(b.text, "Note"))
         elif b.kind == "code":
             body.extend(_para(line, "Code", rtl=False) for line in b.text.split("\n"))
         elif b.kind == "table" and b.rows:
@@ -440,6 +567,8 @@ def docx_bytes(items: Sequence[Block], levels: dict[str, int], title: str, asset
         "word/document.xml": document,
         "word/styles.xml": STYLES,
     }
+    if notes:
+        _add_footnotes(files, list(notes.values()))
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as z:
         for name, text in files.items():

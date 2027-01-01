@@ -63,6 +63,10 @@ class TextLineDetector:
                 boxes.append((x0, y0, x1, y1))
         return boxes
 
+    def find(self, gray: np.ndarray) -> list[Box]:
+        """The boxes of an image exactly as given (no margin, no enlarging)."""
+        return self._detect(gray)
+
     def _detect(self, gray: np.ndarray) -> list[Box]:
         height, width = gray.shape
         prob = self.session.run(None, {self.input_name: preprocess(gray, self.settings.long_side)})[0][0, 0]

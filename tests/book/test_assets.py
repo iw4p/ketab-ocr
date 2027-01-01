@@ -12,7 +12,7 @@ def caption(text, box):
 
 def test_a_region_found_as_table_and_picture_is_kept_once():
     regions = [Region("table", (10, 10, 200, 100), 0.8), Region("picture", (12, 10, 200, 98), 0.6)]
-    assets, crops = find_assets("p", Image.new("L", (300, 300), 255), regions, [], [])
+    assets, crops, _ = find_assets("p", Image.new("L", (300, 300), 255), regions, [], [])
     assert [a.label for a in assets] == ["table"] and len(crops) == 1
 
 

@@ -14,18 +14,21 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from PIL import Image
 
+from ...raised import Span, note_number, put, take
+from ...spelling import spell_page
 from ..geometry import Box, area, contains_center, line_height
+from ..lines.boxes import WIDE_HALF
 from ..lines.detect import Detections, Models, detect
 from ..models.couplets import CoupletModel
 from ..models.layout_detector import Region
 from ..models.tables import TableModel
-from ..page import Line, Page, Source
-from ..roles import Role
+from ..page import Asset, Line, Page, Source
+from ..roles import OUT_OF_FLOW, Role
 from . import rules
 from .assets import (
     ASSET_MIN_SCORE,
@@ -33,12 +36,14 @@ from .assets import (
     WHOLE_PAGE,
     asset_crop_box,
     covered_by_text,
+    cut_out_figures,
     find_assets,
     link_captions,
     tables_seen_as_pictures,
     text_pictures,
 )
-from .footnotes import apply_separator_rule
+from .footnotes import apply_separator_rule, notes_by_marks
+from .region_order import region_order
 
 FEW_LINES = 2  # images of this many lines or fewer skip the book rules (see _few_lines)
 FIGURE_LABELS = {"picture"}  # regions text runs beside
@@ -63,6 +68,7 @@ REGION_ROLE = {
     "table": Role.TABLE,
     "picture": Role.FIGURE_TEXT,
 }
+PAGE_ONLY = {"page_header", "page_footer", "footnote"}  # labels that mean nothing on a region
 WATERMARK_INK = (205, 235)  # faint grey print: on the hand-checked pages no real line falls in this band
 DIGITS = "[0-9۰-۹٠-٩]+"
 PAGE_OF = re.compile(  # 'صفحه ۵۰ از ۱۱۱', 'Page 3 of 9', '۵۰ از ۱۱۱': a page number, wherever the detector put it
@@ -97,6 +103,7 @@ def build_page(
     """Layout, assets and captions from the detections."""
     width, height = gray.size
     texty = text_pictures(det.regions, det.boxes, det.texts, width * height)
+    figures = cut_out_figures(det.regions, width * height, det.region) - texty
     tabular = tables_seen_as_pictures(det.regions, det.boxes, det.texts) | covered_by_text(
         det.regions, det.boxes, det.texts, np.asarray(gray)
     )
@@ -107,11 +114,22 @@ def build_page(
     ]
     if _few_lines(det.boxes, height):  # a crop of one or two lines: no book rules, no assets, just the lines
         regions = []
-        layout = _plain(det.boxes)
+        layout = _plain(det.boxes, det.texts)
+        roles = layout.roles
+    elif det.region:  # a form, a headline, a paragraph: no page number, header or footnotes to take out of the text
+        regions = [replace(r, label="text") if r.label in PAGE_ONLY else r for r in regions]
+        layout = structure(det.boxes, det.texts, regions, np.asarray(gray), couplets, region=True)
         roles = layout.roles
     else:
         layout = structure(det.boxes, det.texts, regions, np.asarray(gray), couplets)
-        roles = _page_numbers(layout.roles, det.texts)
+        layout.roles = _page_numbers(layout.roles, det.texts)
+        if any(det.raised):
+            _marked_notes(layout, det.boxes, det.texts, det.visuals, det.raised, width, height)
+        roles = layout.roles
+    texts, visuals, raised = det.texts, det.visuals, det.raised or [()] * len(det.boxes)
+    if det.spelling and texts:
+        paragraphs = _paragraphs(layout.order, layout.starts, roles)
+        texts, visuals, raised = map(list, zip(*spell_page(list(zip(texts, visuals, raised)), paragraphs)))
     lines = [
         Line(
             box=tuple(round(v) for v in b),  # type: ignore[arg-type]
@@ -120,17 +138,23 @@ def build_page(
             role=r,
             start=i in layout.starts,
             reader="english" if i in det.english else "ketab",
+            raised=raised[i],
         )
-        for i, (b, t, v, r) in enumerate(zip(det.boxes, det.texts, det.visuals, roles))
+        for i, (b, t, v, r) in enumerate(zip(det.boxes, texts, visuals, roles))
     ]
-    assets, crops = find_assets(name, gray, regions, det.boxes, det.texts, texty, tables)
+    marked = [put(t, r) for t, r in zip(texts, raised)] if any(raised) else texts
+    assets, crops, cell_order = find_assets(name, gray, regions, det.boxes, marked, texty | figures, tables, det.grids)
+    order = layout.order
+    for ids in cell_order:
+        order = _table_in_order(order, ids)
+    _clean_cells(assets)
     link_captions(assets, lines, height)
     page = Page(
         name=name,
         width=width,
         height=height,
         lines=lines,
-        order=layout.order,
+        order=order,
         pairs=layout.pairs,
         entries=layout.entries,
         assets=assets,
@@ -149,15 +173,23 @@ class PageStructure:
 
 
 def structure(
-    boxes: list[Box], texts: list[str], regions: list[Region], gray: np.ndarray, couplets: CoupletModel
+    boxes: list[Box],
+    texts: list[str],
+    regions: list[Region],
+    gray: np.ndarray,
+    couplets: CoupletModel,
+    region: bool = False,
 ) -> PageStructure:
-    """Roles, reading order, paragraph starts and couplets from the lines, their text and the detector's regions."""
+    """Roles, reading order, paragraph starts and couplets from the lines, their text and the detector's regions.
+    ``region``: a small part of a page (see lines/region.py), read in rows and without page numbers or footnotes."""
     height, width = gray.shape
     hints = {i: _hint(b, regions) for i, b in enumerate(boxes)}
     figures = [r.box for r in regions if r.label in FIGURE_LABELS and r.score >= ASSET_MIN_SCORE]
-    base = rules.layout(boxes, texts, width, height, hints, figures)
+    base = rules.layout(boxes, texts, width, height, hints, figures, page=not region)
+    if region:
+        base.order = region_order(boxes, texts)
     roles = [base.roles.get(i, Role.BODY) for i in range(len(boxes))]
-    if boxes:
+    if boxes and not region:
         assets = [r.box for r in regions if r.label in ("table", "picture") and r.score >= ASSET_MIN_SCORE]
         for ids in rules.split_spread(boxes, width, height) or [list(range(len(boxes)))]:  # each page on its own
             found = apply_separator_rule(
@@ -166,12 +198,63 @@ def structure(
             for k, i in enumerate(ids):
                 roles[i] = found[k]
         roles = _drop_watermarks(roles, boxes, gray)
+    if boxes:
         _extend_code(roles, boxes, texts)
     pairs = _couplets(couplets.pairs(boxes, texts, width, height, regions, base), roles, base, texts)
+    if region:
+        pairs = [(a, b) for a, b in pairs if _halves(boxes[a], boxes[b])]
+        verse = {i for pair in pairs for i in pair}
+        roles = [Role.BODY if r == Role.POETRY and i not in verse else r for i, r in enumerate(roles)]
     for a, b in pairs:
         roles[a] = roles[b] = Role.POETRY
     order = _pairs_in_order(base.order, [(a, b) for a, b in pairs if _rtl(texts[a]) and _rtl(texts[b])])
     return PageStructure(roles=roles, order=order, starts=set(base.starts), pairs=pairs, entries=base.entries)
+
+
+def _marked_notes(
+    layout: PageStructure,
+    boxes: list[Box],
+    texts: list[str],
+    visuals: list[str],
+    raised: list[tuple[Span, ...]],
+    width: int,
+    height: int,
+) -> None:
+    """Footnotes the page layout took for running text, found by the raised numbers that refer to them."""
+    paired = {i for pair in [*layout.pairs, *layout.entries] for i in pair}
+    for ids in rules.split_spread(boxes, width, height) or [list(range(len(boxes)))]:  # each page on its own
+        found = notes_by_marks(*([x[i] for i in ids] for x in (layout.roles, boxes, texts, visuals, raised)))
+        notes = [ids[k] for k in found]
+        new = {i for i in notes if layout.roles[i] != Role.FOOTNOTE}
+        if not new or paired & set(notes):
+            continue
+        for i in new:
+            layout.roles[i] = Role.FOOTNOTE
+            if note_number(texts[i], raised[i], visuals[i]) is None:  # the note above goes on
+                layout.starts.discard(i)
+        rest = [i for i in layout.order if i not in notes]
+        text = [k for k, i in enumerate(rest) if i in ids and layout.roles[i] not in OUT_OF_FLOW]
+        at = text[-1] + 1 if text else 0
+        layout.order = [*rest[:at], *rules.notes_order(notes, boxes, texts), *rest[at:]]
+
+
+def _paragraphs(order: list[int], starts: set[int], roles: list[Role]) -> list[list[int]]:
+    """The page's lines in reading order, cut where a paragraph starts or the role changes."""
+    out: list[list[int]] = []
+    for prev, i in zip([None, *order], order):
+        if prev is None or i in starts or roles[i] != roles[prev]:
+            out.append([])
+        out[-1].append(i)
+    return out
+
+
+def _clean_cells(assets: list[Asset]) -> None:
+    """Table cells are joined from the text of lines; the raised numbers in them become (row, cell, start, end)."""
+    for a in assets:
+        for r, row in enumerate(a.cells):
+            for k, cell in enumerate(row):
+                row[k], spans = take(cell)
+                a.raised += [(r, k, start, end) for start, end in spans]
 
 
 def _few_lines(boxes: list[Box], height: int) -> bool:
@@ -187,9 +270,9 @@ def _few_lines(boxes: list[Box], height: int) -> bool:
     return True
 
 
-def _plain(boxes: list[Box]) -> PageStructure:
-    """Lines top to bottom, all body text, one paragraph."""
-    order = sorted(range(len(boxes)), key=lambda i: boxes[i][1])
+def _plain(boxes: list[Box], texts: list[str] | None = None) -> PageStructure:
+    """Lines top to bottom (pieces of a row right to left), all body text, one paragraph."""
+    order = region_order(boxes, texts or ["آ"] * len(boxes))
     return PageStructure(roles=[Role.BODY] * len(boxes), order=order, starts={order[0]}, pairs=[], entries=[])
 
 
@@ -212,6 +295,17 @@ def _pairs_in_order(order: list[int], pairs: list[tuple[int, int]]) -> list[int]
         out = [i for i in out if i not in (right, left)]
         out[at:at] = [right, left]
     return out
+
+
+def _table_in_order(order: list[int], ids: list[int]) -> list[int]:
+    """The page's order with a table's lines cell by cell, where the first of them stood: a cell of several lines is
+    read whole before the next cell."""
+    inside = set(ids)
+    at = next((k for k, i in enumerate(order) if i in inside), None)
+    if at is None or len(inside & set(order)) != len(ids):
+        return order
+    rest = [i for i in order if i not in inside]
+    return [*rest[:at], *ids, *rest[at:]]
 
 
 def _extend_code(roles: list[Role], boxes: list[Box], texts: list[str]) -> None:
@@ -252,6 +346,13 @@ def _couplets(
     in_entry = {i for e in base.entries for i in e}
     pairs = [p for p in found if not any(roles[i] in NEVER_VERSE or i in in_entry for i in p)]
     return [] if rules.is_verse(pairs, texts) is False else pairs
+
+
+def _halves(a: Box, b: Box) -> bool:
+    """Two boxes that can be the halves of a couplet: wide, and of one type size (not a label and its value, or a
+    headline and its note)."""
+    ha, hb = a[3] - a[1], b[3] - b[1]
+    return min(ha, hb) >= 0.7 * max(ha, hb) and min(a[2] - a[0], b[2] - b[0]) >= WIDE_HALF * min(ha, hb)
 
 
 def _hint(box: Box, regions: list[Region]) -> Role:

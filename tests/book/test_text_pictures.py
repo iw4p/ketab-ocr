@@ -1,5 +1,5 @@
 from ketab_ocr.book.layout.analyze import _page_numbers
-from ketab_ocr.book.layout.assets import link_captions, tables_seen_as_pictures, text_pictures
+from ketab_ocr.book.layout.assets import cut_out_figures, link_captions, tables_seen_as_pictures, text_pictures
 from ketab_ocr.book.models.layout_detector import Region
 from ketab_ocr.book.output.render import BookRenderer
 from ketab_ocr.book.page import Asset, Line, Page
@@ -39,10 +39,11 @@ def test_text_picture_lines_follow_the_figure_right_column_first_one_paragraph_p
     assert paragraphs[5:] == [f"کارگروه ویژه {k}" for k in range(5)]
 
 
-def test_an_ordinary_picture_still_hides_its_labels():
+def test_an_ordinary_picture_keeps_its_labels_out_of_the_text():
     lines = [Line(box=(100, 200, 400, 230), text="برچسب نمودار", visual="", role=Role.FIGURE_TEXT)]
     page = Page("p", 1000, 1400, lines, [0], [], [Asset("picture", (50, 150, 950, 800), "f.png", 0.9)])
-    assert "برچسب" not in BookRenderer().render([page])[0]
+    html = BookRenderer().render([page])[0]
+    assert "<p>" not in html and 'alt="برچسب نمودار"' in html
 
 
 def test_page_of_pages_is_a_page_number_and_a_bare_number_is_no_caption():
@@ -61,3 +62,12 @@ def test_a_table_of_names_found_as_a_picture_too_stays_a_table_but_a_chart_stays
     assert tables_seen_as_pictures([picture, table], [b for b, _ in rows], [t for _, t in rows]) == {id(picture)}
     ticks = [((100 + 60 * k, 300, 140 + 60 * k, 320), f"{2020 + k}") for k in range(12)]
     assert tables_seen_as_pictures([picture, table], [b for b, _ in ticks], [t for _, t in ticks]) == set()
+
+
+def test_the_words_of_a_figure_cut_out_of_a_page_are_written_out():
+    whole, part = Region("picture", (0, 0, 990, 700), 0.9), Region("picture", (100, 100, 300, 300), 0.9)
+    assert cut_out_figures([whole, part], 1000 * 700, region=False) == {id(whole)}
+    assert cut_out_figures([whole, part], 1000 * 700, region=True) == {id(whole), id(part)}
+    lines = [Line(box=(100, 200, 400, 230), text="برچسب نمودار", visual="", role=Role.FIGURE_TEXT)]
+    page = Page("p", 1000, 700, lines, [0], [], [Asset("picture", (0, 0, 990, 700), "f.png", 0.9, text=True)])
+    assert "<p>برچسب نمودار</p>" in BookRenderer().render([page])[0]

@@ -26,8 +26,8 @@ Boxes = Sequence[Sequence[float]]
 HINTED = {Role.HEADING, Role.HEADER, Role.FOOTNOTE, Role.CAPTION, Role.TABLE, Role.FIGURE_TEXT, Role.CODE}
 FLOWING = (Role.BODY, Role.HEADING, Role.POETRY, Role.CAPTION, Role.CODE)
 DIGITS_ONLY = re.compile(r"^[\s\-–—()\[\]۰-۹٠-٩0-9.:/]+$")
-LEADER_NUMBER = re.compile(r"^[\s.…·ـ_\-]*[0-9۰-۹٠-٩]{1,4}[\s.…·ـ_\-]*$")  # "۴۳......": a contents page number
-LEADER = re.compile(r"^[\s.…·ـ_\-]*$")
+LEADER_NUMBER = re.compile(r"^[\s.…·ـ_\-–]*[0-9۰-۹٠-٩]{1,4}[\s.…·ـ_\-–]*$")  # "۴۳......": a contents page number
+LEADER = re.compile(r"^[\s.…·ـ_\-–]*$")
 PERSIAN_LETTER = re.compile("[ء-يپچژکگیۀ]")
 MIN_COLUMN_ROWS = 3  # rows of two lines that show where a gutter runs
 COLUMN_ROWS = 6  # rows side by side that are two columns of running text, not couplets or a label table
@@ -52,9 +52,11 @@ def layout(
     height: float,
     hints: Mapping[int, Role] | None = None,
     figures: Boxes = (),
+    page: bool = True,
 ) -> Layout:
     """``hints``: per-line roles from the layout detector (``None`` = rules only); ``figures``: picture and table
-    boxes, which narrow the lines that run beside them."""
+    boxes, which narrow the lines that run beside them; ``page=False``: a part of a page, where a number at the edge is
+    no page number."""
     out = Layout()
     if not boxes:
         return out
@@ -62,7 +64,7 @@ def layout(
     spread = split_spread(boxes, width, height)
     out.spread = spread is not None
     for ids in spread or [list(range(len(boxes)))]:
-        part = _page(ids, boxes, texts, hm, hints, figures)
+        part = _page(ids, boxes, texts, hm, hints, figures, page)
         out.order += part.order
         out.roles.update(part.roles)
         out.starts |= part.starts
@@ -173,8 +175,37 @@ def contents_rows(ids: Sequence[int], boxes: Boxes, texts: Sequence[str], hm: fl
     return found if len(found) >= 3 else []
 
 
+def value_rows(ids: Sequence[int], boxes: Boxes, texts: Sequence[str], hm: float) -> list[tuple[int, int]]:
+    """Rows of a bill or a form: a label on the right and a number on the left, the numbers under one another. Needs
+    >= 3 such rows. -> [(label, number)], read together; the numbers are no page numbers and no column of their own."""
+    found = []
+    for row in rows(ids, boxes, hm):
+        if len(row) == 2:
+            label, number = sorted(row, key=lambda i: -boxes[i][2])
+            t = texts[number] or ""
+            if (
+                DIGITS_ONLY.match(t)
+                and re.search(r"\d", t)
+                and len(PERSIAN_LETTER.findall(texts[label] or "")) >= 2
+                and boxes[number][2] <= boxes[label][0]
+            ):
+                found.append((label, number))
+    best: list[tuple[int, int]] = []
+    for edge in (0, 2):  # the numbers share their left or their right edge
+        at = np.median([boxes[n][edge] for _, n in found]) if found else 0.0
+        lined = [(a, n) for a, n in found if abs(boxes[n][edge] - at) <= hm]
+        best = max(best, lined, key=len)
+    return best if len(best) >= max(3, 0.7 * len(found)) else []
+
+
 def _page(
-    ids: list[int], boxes: Boxes, texts: Sequence[str], hm: float, hints: Mapping[int, Role] | None, figures: Boxes
+    ids: list[int],
+    boxes: Boxes,
+    texts: Sequence[str],
+    hm: float,
+    hints: Mapping[int, Role] | None,
+    figures: Boxes,
+    whole: bool = True,
 ) -> Layout:
     out = Layout()
     if not ids:
@@ -192,9 +223,16 @@ def _page(
         roles[title] = roles[number] = Role.BODY
         starts.add(title)
 
+    # a bill: each label with its number
+    free = [i for i in ids if i not in roles and (hints or {}).get(i) not in HINTED]
+    values = value_rows(free, boxes, texts, hm)
+    for label, number in values:
+        roles[label] = roles[number] = Role.BODY
+        starts.add(label)
+
     # page numbers: digits only, at the top or bottom edge of the text area
     for i in ids:
-        if i in roles:
+        if i in roles or not whole:
             continue
         t = (texts[i] or "").strip()
         at_edge = boxes[i][1] - top < 0.06 * span or bottom - boxes[i][3] < 0.06 * span
@@ -232,7 +270,7 @@ def _page(
     for col in columns(rest, boxes, hm):
         _column_roles(col, boxes, roles, starts, step, hm, figures, rules_only=hints is None)
 
-    out.order = _order(ids, boxes, texts, roles, [*pairs, *out.entries], hm)
+    out.order = _order(ids, boxes, texts, roles, [*pairs, *out.entries, *values], hm)
     return out
 
 
@@ -313,8 +351,14 @@ def _text_edges(col, boxes, figures, x0, x1, hm) -> tuple[dict[int, float], dict
     return left, right
 
 
-NOTE_NUMBER = re.compile(r"^\W{0,2}([0-9۰-۹٠-٩]{1,3})\s*[.)\-:]|^[^.:]{1,40}\.\s*([0-9۰-۹٠-٩]{1,3})\s*:")
+NOTE_NUMBER = re.compile(r"^\W{0,2}([0-9۰-۹٠-٩]{1,3})\s*[.)\-–:]|^[^.:]{1,40}\.\s*([0-9۰-۹٠-٩]{1,3})\s*:")
 TO_ASCII = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def notes_order(ids: list[int], boxes: Boxes, texts: Sequence[str], hm: float | None = None) -> list[int]:
+    """Footnotes in reading order: column by column, right first; numbered notes by their numbers."""
+    cols = columns(ids, boxes, line_height(boxes) if hm is None else hm)
+    return _by_note_number([i for col in cols for i in sorted(col, key=lambda i: boxes[i][1])], texts)
 
 
 def _by_note_number(notes: list[int], texts: Sequence[str]) -> list[int]:
@@ -415,6 +459,5 @@ def _order(ids, boxes, texts, roles, pairs, hm) -> list[int]:
         at = next((k for k, i in enumerate(flow) if boxes[i][1] > y0 and roles[i] != Role.CAPTION), len(flow))
         flow[at:at] = seq
     header = sorted((i for i in ids if roles[i] == Role.HEADER), key=lambda i: (boxes[i][1], -boxes[i][2]))
-    note_cols = columns([i for i in ids if roles[i] == Role.FOOTNOTE], boxes, hm)  # read column by column, right first
-    notes = _by_note_number([i for col in note_cols for i in sorted(col, key=lambda i: boxes[i][1])], texts)
+    notes = notes_order([i for i in ids if roles[i] == Role.FOOTNOTE], boxes, texts, hm)
     return header + flow + notes + [i for i in ids if roles[i] == Role.PAGE_NUMBER]

@@ -5,6 +5,7 @@ import pytest
 
 from ketab_ocr import KetabOCR
 from ketab_ocr.ocr import LINE_HEIGHT, line_crops, normalize_contrast, preprocess, trim_margins
+from ketab_ocr.raised import MARKER
 
 DATA = Path(__file__).parent / "data"
 ASSETS = Path(__file__).parent.parent / "assets"
@@ -123,3 +124,14 @@ def test_white_text_on_black(ocr):
 
     inverted = ImageOps.invert(Image.open(DATA / "line.png").convert("L"))
     assert ocr.read(inverted) == "کتاب خواندن بهترین راه برای یادگیری است."
+
+
+def test_raised_number(ocr):
+    """The default reader marks a raised note number; the mark itself is in no text."""
+    text = "واژهٔ دفتر در زبان فارسی بسیار کهن است۱ و هنوز هم هر روز به کار"
+    assert MARKER in ocr.alphabet
+    (found,) = ocr.recognize([DATA / "line_raised.png"])
+    assert found.text == text and MARKER not in found.visual
+    assert [found.text[a:b] for a, b in found.raised] == ["۱"]
+    assert ocr.read(DATA / "line_raised.png") == text
+    assert ocr.read(DATA / "line_raised.png", mark_raised=True) == text.replace("۱", "^۱")

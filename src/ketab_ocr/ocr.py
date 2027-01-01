@@ -15,12 +15,13 @@ import numpy as np
 from PIL import Image
 
 from ._onnx import session
-from .bidi import logical_from_visual
+from .raised import MARKER, Span, from_visual, put
+from .spelling import reads_shapes, spell_passage
 
 log = logging.getLogger(__name__)
 
 HUB_REPO = "iw4p/ketab-ocr"
-DEFAULT_VERSION = "v10"
+DEFAULT_VERSION = "v11"
 LINE_HEIGHT = 48  # used when a model does not say which line height it reads
 LINE_FINDER = "book/lines.onnx"  # on the Hub, next to the readers
 FINDER_INK = 0.6  # the finder's lines are used only when they hold this much of the ink (it found the lines, not bits)
@@ -44,6 +45,7 @@ class Recognition:
     text: str  # logical (reading) order
     visual: str  # left-to-right as printed
     confidence: float  # mean over the letters of the model's probability for each letter (0 when nothing was read)
+    raised: tuple[Span, ...] = ()  # (start, end) in `text` of numbers printed raised (readers that mark them)
 
 
 def release_revision() -> str:
@@ -87,9 +89,20 @@ class KetabOCR:
     >>> ocr.read("line.png")
     """
 
-    def __init__(self, model_path: str | Path, threads: int | None = None, lines: str | Path | None = None):
+    spelling: bool = False  # give Persian and Arabic text its own spelling (see spelling.py)
+
+    def __init__(
+        self,
+        model_path: str | Path,
+        threads: int | None = None,
+        lines: str | Path | None = None,
+        spelling: bool = False,
+    ):
         """``lines``: the line finder (``book/lines.onnx``), used to tell apart lines that touch in an image of several
-        lines; without it lines are told apart by the blank rows between them only."""
+        lines; without it lines are told apart by the blank rows between them only.
+        ``spelling=True``: Persian and Arabic passages in their own spelling. A reader of printed shapes writes ``ي``
+        where a Persian book prints two dots under a final ye; this makes it ``ی``, for searching (older readers never
+        write ``ي``). Off by default: the text is as printed."""
         self.session = session(model_path, threads)
         self.finder = None
         if lines is not None:
@@ -98,6 +111,7 @@ class KetabOCR:
             self.finder = TextLineDetector(lines, threads=threads)
         meta = self.session.get_modelmeta().custom_metadata_map
         self.alphabet = json.loads(meta["alphabet"])
+        self.spelling = spelling and reads_shapes(self.alphabet)
         self.version = meta.get("version", "unknown")
         self.line_height = int(meta.get("line_height", LINE_HEIGHT))
 
@@ -105,7 +119,7 @@ class KetabOCR:
     def from_hub(
         cls, version: str = DEFAULT_VERSION, repo_id: str = HUB_REPO, revision: str | None = None, **kwargs
     ) -> KetabOCR:
-        """Load a model version (e.g. "v10", "v3") from the Hugging Face Hub. ``revision``: see :func:`hub_download`
+        """Load a model version (e.g. "v11", "v10") from the Hugging Face Hub. ``revision``: see :func:`hub_download`
         (default: the files this release was tested with; "main" for the newest)."""
         hub_config(repo_id, revision)
         if "lines" not in kwargs:
@@ -115,20 +129,28 @@ class KetabOCR:
                 kwargs["lines"] = None
         return cls(hub_download(f"models/{version}.onnx", repo_id, revision), **kwargs)
 
-    def read(self, image: ImageLike, crop: bool = True, split: bool = True) -> str:
+    def read(self, image: ImageLike, crop: bool = True, split: bool = True, mark_raised: bool = False) -> str:
         """Read the text in an image of a text line. `image` is a path, a PIL image or a numpy array.
 
         An image holding several lines one above the other is read line by line (lines joined with "\\n");
-        `split=False` reads it as one line. `crop=False` uses the image exactly as given.
+        `split=False` reads it as one line. `crop=False` uses the image exactly as given. `mark_raised=True` writes a
+        raised note number as "^3" (with a reader that marks them); by default it is written like any other number.
         """
-        return self.read_many([image], crop=crop, split=split)[0]
+        return self.read_many([image], crop=crop, split=split, mark_raised=mark_raised)[0]
 
-    def read_many(self, images: Iterable[ImageLike], crop: bool = True, split: bool = True) -> list[str]:
+    def read_many(
+        self, images: Iterable[ImageLike], crop: bool = True, split: bool = True, mark_raised: bool = False
+    ) -> list[str]:
         """Read many images; lines of similar width are batched together."""
-        return [r.text for r in self.recognize(images, crop=crop, split=split)]
+        found = self.recognize(images, crop=crop, split=split)
+        return [put(r.text, r.raised, "^") if mark_raised else r.text for r in found]
 
-    def recognize(self, images: Iterable[ImageLike], crop: bool = True, split: bool = True) -> list[Recognition]:
-        """Like `read_many`, with the left-to-right string and a confidence for each image."""
+    def recognize(
+        self, images: Iterable[ImageLike], crop: bool = True, split: bool = True, spelling: bool | None = None
+    ) -> list[Recognition]:
+        """Like `read_many`, with the left-to-right string and a confidence for each image. ``spelling=False`` leaves
+        the spelling step to the caller (a book knows its passages better than a line does)."""
+        spelling = self.spelling if spelling is None else spelling and self.spelling
         groups: list[range] = []
         inputs: list[np.ndarray] = []
         for image in images:
@@ -139,17 +161,15 @@ class KetabOCR:
         lines = self._recognize_lines(inputs)
         results = []
         for g in groups:
+            if spelling:  # the lines of one image are one passage
+                spelled = spell_passage([(lines[i].text, lines[i].visual, lines[i].raised) for i in g])
+                for i, (text, visual, raised) in zip(g, spelled):
+                    lines[i] = Recognition(text, visual, lines[i].confidence, raised)
             parts = [lines[i] for i in g if lines[i].text]
             if len(g) == 1 or not parts:
                 results.append(lines[g[0]] if len(g) == 1 else Recognition("", "", 0.0))
             else:
-                results.append(
-                    Recognition(
-                        "\n".join(r.text for r in parts),
-                        "\n".join(r.visual for r in parts),
-                        float(np.mean([r.confidence for r in parts])),
-                    )
-                )
+                results.append(_stacked(parts))
         return results
 
     def _recognize_lines(self, inputs: list[np.ndarray]) -> list[Recognition]:
@@ -161,11 +181,15 @@ class KetabOCR:
                 x[row, 0, :, : inputs[i].shape[1]] = inputs[i]
             widths = np.array([inputs[i].shape[1] for i in batch], np.int64)
             logprobs, lengths = self.session.run(None, {"image": x, "widths": widths})
+            if logprobs.shape[-1] != len(self.alphabet) + 1:
+                raise ValueError(
+                    f"the model has {logprobs.shape[-1]} classes, but its alphabet has {len(self.alphabet)} characters"
+                )
             for row, i in enumerate(batch):
                 visual, confidences = self._decode(logprobs[row, : lengths[row]])
-                visual = visual.strip()
-                confidence = float(np.mean(confidences)) if confidences else 0.0
-                results[i] = Recognition(logical_from_visual(visual).strip(), visual, confidence)
+                letters = [p for c, p in zip(visual, confidences) if c != MARKER]
+                text, visual, raised = from_visual(visual)
+                results[i] = Recognition(text, visual, float(np.mean(letters)) if letters else 0.0, raised)
         return results
 
     def _decode(self, logprobs: np.ndarray) -> tuple[str, list[float]]:
@@ -183,6 +207,21 @@ class KetabOCR:
                 confidences[-1] = max(confidences[-1], float(p))
             previous = k
         return "".join(chars), confidences
+
+
+def _stacked(parts: list[Recognition]) -> Recognition:
+    """The lines of one image as one result, joined with a line break."""
+    raised: list[Span] = []
+    at = 0
+    for r in parts:
+        raised += [(a + at, b + at) for a, b in r.raised]
+        at += len(r.text) + 1
+    return Recognition(
+        "\n".join(r.text for r in parts),
+        "\n".join(r.visual for r in parts),
+        float(np.mean([r.confidence for r in parts])),
+        tuple(raised),
+    )
 
 
 def preprocess(image: ImageLike, crop: bool = True, line_height: int = LINE_HEIGHT) -> np.ndarray:
@@ -263,6 +302,19 @@ def _joined(mask: np.ndarray, seeds: np.ndarray) -> np.ndarray:
     if out.mean() > 0.3 and out.sum() > 3 * max(1, seeds.sum()):  # a pattern joined to the text: not strokes
         return seeds
     return out
+
+
+def text_ink(g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(core of the strokes, strokes with their edges and light marks) of an image from :func:`normalize_contrast`."""
+    blurred = cv2.medianBlur(g, 3)
+    otsu, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    lo, hi = float(blurred.min()), float(np.percentile(blurred, 99))  # the darkest ink, even when it is a tiny part
+    strict, loose = min(otsu, lo + INK_LEVEL * (hi - lo)), min(otsu, lo + 0.8 * (hi - lo))
+    ink = blurred <= strict  # the core of the strokes; a patterned background is not ink
+    if THIN:  # the blur also removes strokes one pixel wide: take back those joined to a stroke it kept
+        ink = _joined(g <= strict, ink)
+    soft = _joined(g <= loose, ink) if THIN else blurred <= loose  # stroke edges and light marks, to widen the box
+    return ink, soft
 
 
 def text_bands(ink: np.ndarray) -> list[tuple[int, int]]:
@@ -349,14 +401,7 @@ def line_crops(
     g, read = normalize_contrast(gray), normalize_contrast(gray, gentle=True)
     if min(g.shape) < 4 or int(g.max()) - int(g.min()) < 25:
         return [read]
-    blurred = cv2.medianBlur(g, 3)
-    otsu, _ = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
-    lo, hi = float(blurred.min()), float(np.percentile(blurred, 99))  # the darkest ink, even when it is a tiny part
-    strict, loose = min(otsu, lo + INK_LEVEL * (hi - lo)), min(otsu, lo + 0.8 * (hi - lo))
-    ink = blurred <= strict  # the core of the strokes; a patterned background is not ink
-    if THIN:  # the blur also removes strokes one pixel wide: take back those joined to a stroke it kept
-        ink = _joined(g <= strict, ink)
-    soft = _joined(g <= loose, ink) if THIN else blurred <= loose  # stroke edges and light marks, to widen the box
+    ink, soft = text_ink(g)
     bands = text_bands(ink)
     if finder is not None and split:
         boxes = finder(g)

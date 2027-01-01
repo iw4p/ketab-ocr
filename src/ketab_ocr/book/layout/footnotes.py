@@ -4,6 +4,8 @@ A line becomes a footnote when it lies wholly below the lowest rule that has tex
 is no taller than the body text. When most lines under the rule pass that test, the rest are footnotes too (a taller
 Latin word or a bigger digit pushes a real footnote over the height limit). On the held-out hand-checked pages this
 raises footnote F1 from 73 to 79.
+
+On a page where the reader marked raised numbers, `notes_by_marks` also finds the notes those numbers refer to.
 """
 
 from __future__ import annotations
@@ -12,9 +14,15 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from ..roles import Role
+from ...raised import Span, note_number, value
+from ..geometry import Box
+from ..roles import OUT_OF_FLOW, Role
 
 MAX_HEIGHT = 0.92  # a footnote line is at most this tall, relative to the body text
+NOTE_GAP = 1.5  # notes found by their numbers: at least this far below the text, in line distances of the text
+NOTE_HEIGHT = 1.05  # and not in larger type than it
+TEXT = {Role.BODY, Role.POETRY, Role.HEADING}
+NOTES = TEXT | {Role.CAPTION, Role.FOOTNOTE}  # what the layout may have called a note
 
 
 def separator_rules(gray: np.ndarray, min_frac: float = 0.08, max_frac: float = 0.5) -> list[tuple[int, int, float]]:
@@ -113,3 +121,50 @@ def apply_separator_rule(
             if out.get(i) in (Role.BODY, Role.OTHER, Role.CAPTION):
                 out[i] = Role.FOOTNOTE
     return out
+
+
+def notes_by_marks(
+    roles: Sequence[Role],
+    boxes: Sequence[Box],
+    texts: Sequence[str],
+    visuals: Sequence[str],
+    raised: Sequence[Sequence[Span]],
+) -> list[int]:
+    """The lines (of one page) that are footnotes because raised numbers in the text above refer to them, top to bottom;
+    none on a page without raised numbers. The notes start at a line numbered with one of those numbers, which stands
+    clearly below the text or is a footnote already; they go on to the foot of the page. No line is taken when the text
+    goes on down there (it has raised numbers of its own), when it is set larger than the text, or when most numbers
+    down there are not in the text."""
+    if not any(raised):
+        return []
+    ids = sorted((i for i, r in enumerate(roles) if r not in OUT_OF_FLOW), key=lambda i: boxes[i][1])
+    numbers = {i: n for i in ids if (n := note_number(texts[i], raised[i], visuals[i])) is not None}
+    marks = {i: {value(texts[i][a:b]) for a, b in raised[i]} for i in ids}
+    inner = {i for i in ids if any(texts[i][:a].strip() for a, _ in raised[i])}  # a mark that is not the line's number
+
+    def height(at: Sequence[int]) -> float:
+        return float(np.median([boxes[i][3] - boxes[i][1] for i in at]))
+
+    found: list[int] = []
+    gap = False
+    for k in range(len(ids) - 1, 0, -1):  # from the foot of the page up: the lowest gap is the one above the notes
+        i, tail = ids[k], ids[k:]
+        above = [j for j in ids[:k] if roles[j] in TEXT]
+        refs = {n for j in above for n in marks[j]}
+        if numbers.get(i) not in refs or any(roles[j] not in NOTES for j in tail):
+            continue
+        steps = [boxes[b][1] - boxes[a][1] for a, b in zip(above, above[1:])]
+        apart = bool(steps) and boxes[i][1] - boxes[ids[k - 1]][1] >= NOTE_GAP * float(np.median(steps))
+        if roles[i] == Role.FOOTNOTE:  # lines between and under footnotes, unless they are most of what is there
+            if not apart and 2 * sum(roles[j] == Role.FOOTNOTE or j in found for j in tail) < len(tail):
+                continue
+        elif gap or not apart or roles[i] != Role.BODY or len(above) < 3:
+            continue
+        there = [numbers[j] for j in tail if j in numbers]
+        if (
+            2 * sum(n in refs for n in there) >= len(there)
+            and height(tail) <= NOTE_HEIGHT * height(above)
+            and not any(j in inner and roles[j] != Role.FOOTNOTE for j in tail)
+        ):
+            found, gap = tail, gap or roles[i] != Role.FOOTNOTE
+    return found

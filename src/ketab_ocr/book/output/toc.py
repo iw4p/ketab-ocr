@@ -11,9 +11,9 @@ from html import escape
 from .render import Heading
 
 PERSIAN_LETTER = re.compile("[ء-يپچژکگی]")
-BARE_NUMBER = re.compile(r"[0-9۰-۹٠-٩]{1,3}[.\-]?")
+BARE_NUMBER = re.compile(r"[0-9۰-۹٠-٩]{1,3}[.\-–]?")
 SECTION_NUMBER = re.compile(r"^\s*((?:[0-9۰-۹٠-٩]{1,2}\s*[-–.]\s*){1,4})")
-CHAPTER_WORD = re.compile(r"^\s*(باب|فصل|بخش|دفتر|جلد|کتاب)\s")
+CHAPTER_WORD = re.compile(r"^\s*(باب|فصل|بخش|دفتر|جلد|کتاب|كتاب)\s")
 
 
 @dataclass

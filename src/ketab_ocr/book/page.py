@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from ..raised import Span
 from .roles import Role
 
 
@@ -16,6 +17,7 @@ class Line:
     role: Role = Role.BODY
     start: bool = False  # starts a paragraph (or a heading, footnote, couplet)
     reader: str = "ketab"  # "english" when the English reader's text was kept
+    raised: tuple[Span, ...] = ()  # (start, end) in `text` of numbers printed raised
 
 
 @dataclass
@@ -27,6 +29,7 @@ class Asset:
     cells: list[list[str]] = field(default_factory=list)  # tables: rows of cells, right to left
     spans: list[list[list[int]]] = field(default_factory=list)  # tables: [rowspan, colspan] per cell (empty: all 1x1)
     caption_lines: list[int] = field(default_factory=list)
+    raised: list[tuple[int, int, int, int]] = field(default_factory=list)  # tables: (row, cell, start, end) in `cells`
     text: bool = False  # a picture made mostly of text lines (a chart of labelled boxes): its lines are output too
 
 
@@ -60,6 +63,9 @@ class Page:
         d = asdict(self)
         for line in d["lines"]:
             line["role"] = str(line["role"])
+        for x in [*d["lines"], *d["assets"]]:  # written only where there are raised numbers
+            if not x["raised"]:
+                del x["raised"]
         return d
 
     @classmethod
@@ -68,10 +74,16 @@ class Page:
             name=d["name"],
             width=d["width"],
             height=d["height"],
-            lines=[Line(**{**x, "box": tuple(x["box"]), "role": Role(x["role"])}) for x in d["lines"]],
+            lines=[
+                Line(**{**x, "box": tuple(x["box"]), "role": Role(x["role"]), "raised": _spans(x)}) for x in d["lines"]
+            ],
             order=list(d["order"]),
             pairs=[tuple(p) for p in d["pairs"]],  # type: ignore[misc]
-            assets=[Asset(**{**a, "box": tuple(a["box"])}) for a in d["assets"]],
+            assets=[Asset(**{**a, "box": tuple(a["box"]), "raised": list(_spans(a))}) for a in d["assets"]],
             source=Source(**d["source"]) if d.get("source") else None,
             entries=[tuple(e) for e in d.get("entries", [])],  # type: ignore[misc]
         )
+
+
+def _spans(d: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(tuple(s) for s in d.get("raised", ()))

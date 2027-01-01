@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 import cv2
 import numpy as np
@@ -10,7 +11,7 @@ from PIL import Image
 
 from ..geometry import Box, area, contains_center, iou, line_height
 from ..models.layout_detector import Region
-from ..models.tables import TableModel, grid_table, table_cells
+from ..models.tables import Cell, TableModel, grid_table, table_cells
 from ..page import Asset, Line
 from ..roles import Role
 
@@ -48,6 +49,16 @@ def text_pictures(regions: list[Region], boxes: list[Box], texts: list[str], pag
             if worded and worded >= TEXT_PICTURE_SHARE * len(inside):
                 out.add(id(r))
     return out
+
+
+def cut_out_figures(regions: list[Region], page_area: float, region: bool) -> set[int]:
+    """ids of the pictures whose words are written out below them: a picture that is the whole image (a chart or a map
+    cut out of a page), and any picture of a small part of a page (``region``)."""
+    return {
+        id(r)
+        for r in regions
+        if r.label == "picture" and r.score >= ASSET_MIN_SCORE and (region or area(r.box) >= WHOLE_PAGE * page_area)
+    }
 
 
 def tables_seen_as_pictures(regions: list[Region], boxes: list[Box], texts: list[str]) -> set[int]:
@@ -122,10 +133,13 @@ def find_assets(
     texts: list[str],
     texty: frozenset[int] | set[int] = frozenset(),
     table_model: TableModel | None = None,
+    grids: Mapping[Box, list[Cell]] | None = None,
 ):
     """Crops of pictures, tables, formulas and ornaments. A region found twice (as a table and as a picture) is kept
-    once, under its more confident label. ``texty``: ids of the picture regions made of text lines."""
+    once, under its more confident label. ``texty``: ids of the picture regions made of text lines. ``grids``: cells the
+    table model already found, by table box. Returns (assets, crops, each table's lines cell by cell)."""
     width, height = gray.size
+    orders: list[list[int]] = []
     kept: list[Region] = []
     for r in sorted(
         (r for r in regions if r.label in ASSET_LABELS and r.score >= ASSET_MIN_SCORE), key=lambda r: -r.score
@@ -143,15 +157,18 @@ def find_assets(
             inside = [i for i, b in enumerate(boxes) if contains_center(asset.box, b)]
             found = None
             if table_model is not None:
-                cells = table_model.cells(np.asarray(gray), asset.box)
+                cells = (grids or {}).get(asset.box)
+                if cells is None:
+                    cells = table_model.cells(np.asarray(gray), asset.box)
                 found = grid_table(cells, [boxes[i] for i in inside], [texts[i] for i in inside])
             if found is not None:
                 asset.cells = found.rows
                 asset.spans = [[list(s) for s in row] for row in found.spans]
+                orders.append([inside[k] for k in found.order])
             else:
                 asset.cells = table_cells([boxes[i] for i in inside], [texts[i] for i in inside])
         assets.append(asset)
-    return assets, crops
+    return assets, crops, orders
 
 
 def asset_crop_box(box: Box, size: tuple[int, int]) -> tuple[int, int, int, int]:

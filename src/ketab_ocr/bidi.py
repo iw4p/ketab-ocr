@@ -44,6 +44,17 @@ def visual_label(text: str, base: int = 1) -> str:
     return "".join(MIRROR.get(text[i], text[i]) if levels[i] % 2 else text[i] for i in visual_order(levels))
 
 
+def display_order(text: str, visual: str) -> list[int] | None:
+    """For each place of ``visual``, left to right, which character of the logical ``text`` stands there. None when
+    ``text`` does not look like ``visual`` in either direction."""
+    if text == visual and not _has_rtl(text):
+        return list(range(len(text)))
+    for base in (1, 0):
+        if visual_label(text, base) == visual:
+            return visual_order(bidi_levels(text, base))
+    return None
+
+
 def bidi_levels(text: str, base: int = 1) -> list[int]:
     """Embedding level per character, following the UAX #9 rules named in the comments."""
     n = len(text)

@@ -100,7 +100,7 @@ def test_text_inside_a_picture_does_not_move_it():
     pic = Asset("picture", (100, 300, 900, 600), "a_00_picture.png", 0.9)
     html = BookRenderer().render([page("a", lines, assets=[pic])])[0]
     assert html.index("بالا") < html.index("<figure>") < html.index("پایین")
-    assert "درون شکل" not in html
+    assert 'alt="درون شکل"' in html and "<p>درون شکل" not in html  # the picture's words are its alt text
 
 
 def test_two_notes_on_one_line_are_split():
